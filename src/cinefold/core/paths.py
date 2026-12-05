@@ -90,3 +90,41 @@ def is_hidden_name(name: str) -> bool:
     """Return True for dot-files and Windows shortcut/hidden metadata files."""
     lowered = name.lower()
     return lowered.startswith(".") or lowered in {"desktop.ini", "thumbs.db"}
+
+
+def set_file_attributes(path: os.PathLike[str] | str, attributes: int) -> None:
+    """Set the Windows attributes of *path* (no-op on other platforms)."""
+    if os.name != "nt":
+        return
+    import ctypes
+
+    try:
+        ctypes.windll.kernel32.SetFileAttributesW(fs_path(path), int(attributes))
+    except (OSError, AttributeError):
+        return
+
+
+def get_file_attributes(path: os.PathLike[str] | str) -> int:
+    """Return the Windows attributes of *path* (0 on other platforms)."""
+    if os.name != "nt":
+        return 0
+    import ctypes
+
+    try:
+        result = ctypes.windll.kernel32.GetFileAttributesW(fs_path(path))
+    except (OSError, AttributeError):
+        return 0
+    return int(result) if result != -1 else 0
+
+
+def clear_file_attributes(path: os.PathLike[str] | str) -> None:
+    """Reset *path* to normal attributes (removes hidden/system/readonly)."""
+    if os.name != "nt":
+        return
+    set_file_attributes(path, 0x00000080)  # FILE_ATTRIBUTE_NORMAL
+
+
+# Short aliases used by some callers/tests.
+clear_attributes = clear_file_attributes
+set_attributes = set_file_attributes
+get_attributes = get_file_attributes

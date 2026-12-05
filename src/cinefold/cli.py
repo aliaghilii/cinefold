@@ -16,6 +16,7 @@ from pathlib import Path
 from cinefold.appinfo import APP_DESCRIPTION, APP_NAME, APP_VERSION
 from cinefold.core.errors import CineFoldError, SettingsError, TmdbAuthError
 from cinefold.core.executor import apply_plan
+from cinefold.core.icons import make_icon_setter
 from cinefold.core.models import PlannedAction, PlanStatus
 from cinefold.core.planner import plan_folder, summarize
 from cinefold.core.runlog import runs_dir
@@ -122,7 +123,8 @@ def cmd_apply(args: argparse.Namespace) -> int:
         print("Nothing to apply.")
         return 0
 
-    result = apply_plan(actions, root=root, settings=settings)
+    icon_setter = make_icon_setter() if settings.set_folder_icon else None
+    result = apply_plan(actions, root=root, settings=settings, icon_setter=icon_setter)
     if result.log_path is None:  # pragma: no cover - guarded by `ready` above
         print("Nothing to apply.")
         return 0
