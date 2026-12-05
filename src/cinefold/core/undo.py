@@ -92,12 +92,18 @@ def _clear_readonly(path: Path) -> None:
         os.chmod(fs_path(path), stat.S_IWRITE | stat.S_IREAD)
     except OSError:
         return
+    from cinefold.core.paths import clear_file_attributes
+
+    clear_file_attributes(path)
 
 
 def _remove_file(path: Path) -> None:
     if not path_exists(path):
         return
     _clear_readonly(path)
+    from cinefold.core.paths import clear_file_attributes
+
+    clear_file_attributes(path)
     try:
         os.unlink(fs_path(path))
     except OSError:
@@ -113,6 +119,9 @@ def _remove_folder_if_empty(folder: Path) -> None:
     except OSError:
         return
     _clear_readonly(folder)
+    from cinefold.core.paths import clear_file_attributes
+
+    clear_file_attributes(folder)
     try:
         os.rmdir(fs_path(folder))
     except OSError:
@@ -163,6 +172,10 @@ def _restore_entry(entry: dict[str, Any], outcomes: list[UndoOutcome]) -> None:
 
     for icon_file in entry.get("icon_files") or []:
         _remove_file(Path(icon_file))
+    # Icons are always stored under these well-known names; remove them even if
+    # the log did not record them (older runs or a skipped setter).
+    for name in ("folder.ico", "desktop.ini"):
+        _remove_file(folder / name)
     if entry.get("folder_created"):
         _remove_folder_if_empty(folder)
 

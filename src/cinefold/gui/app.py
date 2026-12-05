@@ -76,12 +76,13 @@ class SettingsDialog(ctk.CTkToplevel):
     ) -> None:
         super().__init__(master)
         self.title(f"{APP_DISPLAY_NAME}: Settings")
-        self.geometry("620x430")
+        self.geometry("620x470")
         self.resizable(False, False)
         self.transient(master)
         self._on_saved = on_saved
         self._settings = settings
         self._key_visible = tk.BooleanVar(value=False)
+        self._icon_var = tk.BooleanVar(value=settings.set_folder_icon)
 
         body = ctk.CTkFrame(self)
         body.pack(fill="both", expand=True, padx=18, pady=16)
@@ -136,12 +137,18 @@ class SettingsDialog(ctk.CTkToplevel):
         self._language_entry.grid(row=5, column=1, sticky="w", padx=(12, 0), pady=(0, 14))
         self._language_entry.insert(0, settings.language)
 
+        ctk.CTkCheckBox(
+            body,
+            text="Set the movie poster as the folder icon",
+            variable=self._icon_var,
+        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(0, 14))
+
         ctk.CTkLabel(
             body,
             text=f"Saved in {Settings.default_path()}",
             text_color="#9aa4b2",
             anchor="w",
-        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         buttons = ctk.CTkFrame(self, fg_color="transparent")
         buttons.pack(fill="x", padx=18, pady=(0, 16))
@@ -181,7 +188,7 @@ class SettingsDialog(ctk.CTkToplevel):
         candidate = Settings(
             tmdb_api_key=self._key_entry.get().strip(),
             folder_template=template,
-            set_folder_icon=self._settings.set_folder_icon,
+            set_folder_icon=self._icon_var.get(),
             language=language,
         )
         try:
@@ -835,12 +842,16 @@ class CineFoldWindow(ctk.CTk):
         settings: Settings,
     ) -> None:
         try:
+            from cinefold.core.icons import make_icon_setter
+
+            icon_setter = make_icon_setter() if settings.set_folder_icon else None
             result = apply_selected(
                 actions,
                 selected,
                 approved,
                 root=root,
                 settings=settings,
+                icon_setter=icon_setter,
             )
         except CineFoldError as exc:
             self._events.put(("apply_error", str(exc)))
