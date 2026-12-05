@@ -33,11 +33,14 @@ jobs:
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer/CineFold.iss
       - name: Write SHA256 checksums
         run: |
-          $files = @(Get-ChildItem dist/CineFold-portable.zip, dist/installer/CineFold-Setup-*.exe)
-          $files | ForEach-Object {
+          $base = (Resolve-Path dist).Path
+          $files = @(Get-Item dist/CineFold-portable.zip) + @(Get-ChildItem dist/installer/CineFold-Setup-*.exe)
+          $lines = $files | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
-            "$hash  $($_.Name)"
-          } | Set-Content dist/SHA256SUMS.txt
+            $relative = $_.FullName.Substring($base.Length + 1).Replace('\', '/')
+            "$hash  $relative"
+          }
+          [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", ($lines -join "`n") + "`n")
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
