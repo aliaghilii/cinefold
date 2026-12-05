@@ -173,3 +173,39 @@ def test_summarize(tmp_path: Path, settings: Settings) -> None:
     video = write_media(folder, FRENZY)
     counts = summarize([plan_file(media(video), settings, frenzy_tmdb())])
     assert counts == {"ready": 1, "review": 0, "skip": 0, "error": 0}
+
+
+def test_build_plan_reports_progress(tmp_path: Path, settings: Settings) -> None:
+    folder = tmp_path / "movies"
+    folder.mkdir()
+    first = write_media(folder, FRENZY)
+    second = write_media(folder, "The.Body.2012.720p.BluRay.YIFY.mkv")
+    updates: list[tuple[int, int, str]] = []
+
+    build_plan(
+        [media(first), media(second)],
+        settings,
+        frenzy_tmdb(),
+        on_progress=lambda done, total, name: updates.append((done, total, name)),
+    )
+
+    assert updates == [(1, 2, first.name), (2, 2, second.name)]
+
+
+def test_build_plan_stops_when_cancelled(tmp_path: Path, settings: Settings) -> None:
+    folder = tmp_path / "movies"
+    folder.mkdir()
+    first = write_media(folder, FRENZY)
+    second = write_media(folder, "The.Body.2012.720p.BluRay.YIFY.mkv")
+    updates: list[int] = []
+
+    actions = build_plan(
+        [media(first), media(second)],
+        settings,
+        frenzy_tmdb(),
+        on_progress=lambda done, _total, _name: updates.append(done),
+        cancelled=lambda: bool(updates),
+    )
+
+    assert len(actions) == 1
+    assert updates == [1]

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -36,6 +37,11 @@ MIN_PARSE_CONFIDENCE = 0.5
 
 _PUNCTUATION = re.compile(r"[^\w\s]", re.UNICODE)
 _SPACES = re.compile(r"\s+")
+
+#: Called after every planned file: ``(done, total, file name)``.
+ProgressCallback = Callable[[int, int, str], None]
+#: Polled before every file; returning True stops planning.
+CancelCheck = Callable[[], bool]
 
 
 class TmdbLookup(Protocol):
@@ -251,9 +257,28 @@ def _mark_collision(action: PlannedAction) -> PlannedAction:
     return action
 
 
-def build_plan(files: list[MediaFile], settings: Settings, tmdb: TmdbLookup) -> list[PlannedAction]:
-    """Plan every file, then demote duplicates of the same target folder."""
-    actions = [plan_file(media, settings, tmdb) for media in files]
+def build_plan(
+    files: list[MediaFile],
+    settings: Settings,
+    tmdb: TmdbLookup,
+    *,
+    on_progress: ProgressCallback | None = None,
+    cancelled: CancelCheck | None = None,
+) -> list[PlannedAction]:
+    """Plan every file, then demote duplicates of the same target folder.
+
+    ``on_progress`` and ``cancelled`` let a GUI report progress and stop early
+    without touching any file; planning itself is read-only.
+    """
+    actions: list[PlannedAction] = []
+    total = len(files)
+    for index, media in enumerate(files):
+        if cancelled is not None and cancelled():
+            break
+        actions.append(plan_file(media, settings, tmdb))
+        if on_progress is not None:
+            on_progress(index + 1, total, media.path.name)
+
     seen: dict[str, PlannedAction] = {}
     for action in actions:
         if action.status not in (PlanStatus.READY, PlanStatus.REVIEW):
