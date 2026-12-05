@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install build deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Run tests
+        run: pytest
+      - name: Build onedir with PyInstaller
+        run: |
+          pyinstaller --noconfirm --clean --onedir --windowed --name CineFold --distpath dist --collect-all babelfish --collect-all guessit --collect-all customtkinter packaging/entry_gui.py
+      - name: Zip portable build
+        run: |
+          Compress-Archive -Path dist/CineFold/* -DestinationPath dist/CineFold-portable.zip
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress
+      - name: Build installer
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer/CineFold.iss
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/CineFold-portable.zip
+            dist/installer/CineFold-Setup-*.exe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

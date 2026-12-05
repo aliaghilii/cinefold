@@ -245,6 +245,16 @@ class AboutDialog(ctk.CTkToplevel):
         ).pack(side="left")
         ctk.CTkButton(
             links,
+            text="Third-party notices",
+            width=150,
+            fg_color="#3a3d42",
+            hover_color="#484c53",
+            command=lambda: webbrowser.open(
+                f"{APP_REPOSITORY_URL}/blob/main/THIRD_PARTY_NOTICES.md"
+            ),
+        ).pack(side="left", padx=(10, 0))
+        ctk.CTkButton(
+            links,
             text="Report an issue",
             width=130,
             fg_color="#3a3d42",
