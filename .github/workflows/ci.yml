@@ -11,9 +11,11 @@ jobs:
     runs-on: windows-latest
     strategy:
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -25,5 +27,9 @@ jobs:
         run: |
           ruff check .
           ruff format --check .
+      - name: Secret and personal-path scan
+        run: python scripts/check_secrets.py
+      - name: License guard
+        run: pytest tests/test_licenses.py
       - name: Tests
         run: pytest

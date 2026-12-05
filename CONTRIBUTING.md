@@ -19,6 +19,7 @@ pip install -e ".[dev]"
 pytest
 ruff check .
 ruff format --check .
+python scripts/check_secrets.py
 ```
 
 Tests must not touch the network. Mock TMDb (see `tests/conftest.py`).
@@ -28,7 +29,8 @@ Tests must not touch the network. Mock TMDb (see `tests/conftest.py`).
 * `src/cinefold/core/` must not import any UI toolkit.
 * A scan never writes to the filesystem.
 * Apply only runs after explicit confirmation and never overwrites.
-* Undo must restore files and remove empty folders and icon metadata.
+* Undo must restore files, remove only the icon files recorded in that run,
+  and remove empty folders.
 
 ## Licenses
 
@@ -40,32 +42,3 @@ MPL-2.0 and LGPL-3.0 (guessit only, used unmodified). See
 
 Use conventional commits (`feat:`, `fix:`, `docs:`, `test:`, `chore:`).
 Open a PR against `main`; CI must pass.
-```
-
-Issue/PR templates.<|end|><|start|>start to=run_terminal_command<|channel|>analysis <|constrain|>xml<|message|><rfl:parameter name="command">
-mkdir -p "/c/Users/Ali Aghili/Desktop/Working/.github/ISSUE_TEMPLATE" && cat > "/c/Users/Ali Aghili/Desktop/Working/.github/ISSUE_TEMPLATE/bug_report.md" <<'EOF'
----
-name: Bug report
-about: Report a problem
----
-
-**What happened?**
-
-**Steps to reproduce**
-
-**Expected behavior**
-
-**Environment**
-- Windows version:
-- CineFold version:
-EOF
-cat > "/c/Users/Ali Aghili/Desktop/Working/.github/PULL_REQUEST_TEMPLATE.md" <<'EOF'
-## Summary
-
-## Changes
-
-## Test plan
-- [ ] `pytest` passes
-- [ ] `ruff check .` passes
-EOF
-echo done

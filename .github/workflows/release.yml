@@ -30,11 +30,20 @@ jobs:
       - name: Build installer
         run: |
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer/CineFold.iss
+      - name: Write SHA256 checksums
+        run: |
+          $files = @(Get-ChildItem dist/CineFold-portable.zip, dist/installer/CineFold-Setup-*.exe)
+          $files | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+            "$hash  $($_.Name)"
+          } | Set-Content dist/SHA256SUMS.txt
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             dist/CineFold-portable.zip
             dist/installer/CineFold-Setup-*.exe
+            dist/SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
