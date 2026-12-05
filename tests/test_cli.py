@@ -166,3 +166,18 @@ def test_config_set_template_rejects_unknown_fields(
 
     assert Settings.load().folder_template == "{director}- {title} {year}"
     assert "Settings error" in capsys.readouterr().err
+
+
+def test_include_review_approves_flagged_matches(
+    movies: Path, config_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    use_key()
+    fake = FakeTmdb({"Frenzy": [make_movie(9, "Totally Different Movie", 1972)]})
+    monkeypatch.setattr(cli, "_make_client", lambda _settings: fake)
+
+    assert cli.main(["apply", str(movies), "--yes"]) == 0
+    assert (movies / FRENZY).exists()
+
+    capsys.readouterr()
+    assert cli.main(["apply", str(movies), "--yes", "--include-review"]) == 0
+    assert not (movies / FRENZY).exists()
