@@ -1,0 +1,185 @@
+"""Apply a plan: move files into their folders and write an undo log.
+
+Safety rules enforced here:
+
+* Only ``READY`` actions are touched; ``REVIEW`` items need explicit approval.
+* An existing target folder or file is never overwritten.
+* The log is written before the first move and updated after every file, so a
+  crash still leaves a complete record of what was moved.
+* Icon failures are warnings and never block the move.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import shutil
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from cinefold.core.models import PlannedAction, PlanStatus
+from cinefold.core.paths import fs_path, make_dirs, path_exists
+from cinefold.core.runlog import new_log, new_run_id, runs_dir, write_log
+from cinefold.core.settings import Settings
+
+#: Callable that sets the folder icon and returns the files it created.
+IconSetter = Callable[[PlannedAction], list[Path]]
+
+
+@dataclass
+class ActionOutcome:
+    """Result of applying one planned action."""
+
+    action: PlannedAction
+    status: str
+    message: str = ""
+
+
+@dataclass
+class ApplyResult:
+    """Summary of an apply run."""
+
+    run_id: str
+    log_path: Path | None
+    outcomes: list[ActionOutcome] = field(default_factory=list)
+
+    @property
+    def moved(self) -> int:
+        return sum(1 for outcome in self.outcomes if outcome.status == "moved")
+
+    @property
+    def failed(self) -> int:
+        return sum(1 for outcome in self.outcomes if outcome.status == "failed")
+
+
+def _describe_os_error(exc: OSError) -> str:
+    if isinstance(exc, PermissionError):
+        return "Access denied. The file may be open in another program or read-only."
+    if getattr(exc, "winerror", None) == 32 or exc.errno == errno.EACCES:
+        return "The file is in use by another program."
+    if exc.errno == errno.ENOSPC:
+        return "There is not enough free disk space."
+    return str(exc) or exc.__class__.__name__
+
+
+def _move_file(source: Path, target: Path) -> None:
+    """Move one file without ever overwriting the target."""
+    if path_exists(target):
+        raise FileExistsError(f"Target already exists: {target}")
+    shutil.move(fs_path(source), fs_path(target))
+
+
+def _remove_empty_folder(folder: Path) -> None:
+    try:
+        if os.listdir(fs_path(folder)):
+            return
+    except OSError:
+        return
+    try:
+        os.rmdir(fs_path(folder))
+    except OSError:
+        return
+
+
+def apply_plan(
+    actions: list[PlannedAction],
+    *,
+    root: Path,
+    settings: Settings,
+    log_dir: Path | None = None,
+    icon_setter: IconSetter | None = None,
+) -> ApplyResult:
+    """Move every ``READY`` action into place and return the run summary."""
+    applicable = [action for action in actions if action.status == PlanStatus.READY]
+    if not applicable:
+        return ApplyResult(run_id="", log_path=None)
+
+    log_folder = Path(log_dir) if log_dir is not None else runs_dir()
+    log_folder.mkdir(parents=True, exist_ok=True)
+    run_id = new_run_id(log_folder)
+    log_path = log_folder / f"{run_id}.json"
+    log = new_log(run_id=run_id, root=root, template=settings.folder_template)
+    write_log(log_path, log)
+
+    result = ApplyResult(run_id=run_id, log_path=log_path)
+    for action in applicable:
+        entry, outcome = _apply_one(action, settings=settings, icon_setter=icon_setter)
+        log.entries.append(entry)
+        write_log(log_path, log)
+        result.outcomes.append(outcome)
+
+    log.finished_at = datetime.now().isoformat(timespec="seconds")
+    write_log(log_path, log)
+    return result
+
+
+def _apply_one(
+    action: PlannedAction,
+    *,
+    settings: Settings,
+    icon_setter: IconSetter | None,
+) -> tuple[dict, ActionOutcome]:
+    entry: dict = {
+        "source": str(action.source),
+        "target": str(action.target),
+        "folder": str(action.folder),
+        "folder_created": False,
+        "sidecars": [],
+        "icon_files": [],
+        "warnings": [],
+        "status": "failed",
+        "error": "",
+    }
+    warnings: list[str] = entry["warnings"]
+
+    if path_exists(action.folder):
+        entry["error"] = "The target folder already exists; nothing was moved."
+        return entry, ActionOutcome(action, "failed", entry["error"])
+    try:
+        make_dirs(action.folder)
+        entry["folder_created"] = True
+    except OSError as exc:
+        entry["error"] = f"Could not create the folder: {_describe_os_error(exc)}"
+        return entry, ActionOutcome(action, "failed", entry["error"])
+
+    try:
+        _move_file(action.source, action.target)
+    except FileExistsError:
+        entry["error"] = "A file with that name already exists; nothing was moved."
+        _remove_empty_folder(action.folder)
+        return entry, ActionOutcome(action, "failed", entry["error"])
+    except OSError as exc:
+        entry["error"] = _describe_os_error(exc)
+        _remove_empty_folder(action.folder)
+        return entry, ActionOutcome(action, "failed", entry["error"])
+
+    for sidecar in action.sidecars:
+        sidecar_entry = {
+            "source": str(sidecar),
+            "target": str(action.folder / sidecar.name),
+            "status": "failed",
+            "error": "",
+        }
+        try:
+            _move_file(sidecar, action.folder / sidecar.name)
+            sidecar_entry["status"] = "moved"
+        except FileExistsError:
+            sidecar_entry["status"] = "skipped"
+            sidecar_entry["error"] = "A file with that name already exists."
+        except OSError as exc:
+            sidecar_entry["error"] = _describe_os_error(exc)
+        if sidecar_entry["status"] != "moved":
+            warnings.append(f"Subtitle not moved: {sidecar.name} ({sidecar_entry['error']})")
+        entry["sidecars"].append(sidecar_entry)
+
+    if settings.set_folder_icon and icon_setter is not None:
+        try:
+            created = icon_setter(action)
+            entry["icon_files"] = [str(path) for path in created]
+        except Exception as exc:  # noqa: BLE001 - icons must never block a move
+            warnings.append(f"Folder icon could not be set: {exc}")
+
+    entry["status"] = "moved"
+    return entry, ActionOutcome(action, "moved")
