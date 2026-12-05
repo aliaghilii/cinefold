@@ -67,3 +67,9 @@ def test_gitignore_covers_secrets() -> None:
     gitignore = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8")
     for pattern in ("config.json", ".env", "*.key"):
         assert pattern in gitignore
+
+
+def test_gui_entry_point_is_registered() -> None:
+    pyproject = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert "[project.gui-scripts]" in pyproject
+    assert 'cinefold-gui = "cinefold.gui.app:main"' in pyproject
