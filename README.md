@@ -78,7 +78,3 @@ CineFold depends on third-party libraries, including guessit (LGPL-3.0). See
 MIT - see [LICENSE](LICENSE).
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
-```
-
-We need to verify CLI commands: does `cinefold apply` exist? Let's check cli.py commands.<|end|><|start|>start to=run_terminal_command<|channel|>analysis <|constrain|>xml<|message|><rfl:parameter name="command">
-cd "/c/Users/Ali Aghili/Desktop/Working" && sed -n '1,120p' src/cinefold/cli.py

@@ -209,3 +209,57 @@ def test_icon_disabled_skips_setter(tmp_path: Path) -> None:
     )
 
     assert calls == []
+
+
+def test_undo_keeps_desktop_ini_and_ico_the_run_did_not_create(tmp_path: Path) -> None:
+    """A skipped icon step must never let undo delete the user's own files."""
+    movies = tmp_path / "movies"
+    movies.mkdir()
+    write_media(movies, "Frenzy.1972.mkv")
+    action = _ready_action(movies)
+
+    result = apply_plan(
+        [action],
+        root=movies,
+        settings=Settings(set_folder_icon=False),
+        log_dir=tmp_path / "runs",
+    )
+    assert result.moved == 1
+
+    # The user's own icon metadata, created after the run (for example because
+    # their sync tool or Explorer added it). The run itself created neither.
+    user_ini = action.folder / "desktop.ini"
+    user_ini.write_text("[.ShellClassInfo]\nIconFile=my-theme.ico\n", encoding="utf-8")
+    user_ico = action.folder / "my-theme.ico"
+    user_ico.write_bytes(b"user icon")
+
+    undo_run(result.log_path)
+
+    assert user_ini.is_file(), "Undo deleted a desktop.ini it did not create"
+    assert user_ico.is_file(), "Undo deleted an .ico it did not create"
+    assert (movies / "Frenzy.1972.mkv").is_file()
+
+
+def test_undo_removes_icon_files_the_run_did_create(tmp_path: Path) -> None:
+    movies = tmp_path / "movies"
+    movies.mkdir()
+    write_media(movies, "Frenzy.1972.mkv")
+    action = _ready_action(movies)
+
+    result = apply_plan(
+        [action],
+        root=movies,
+        settings=Settings(),
+        log_dir=tmp_path / "runs",
+        icon_setter=make_icon_setter(
+            download=lambda url, session=None, timeout=15.0: _poster_bytes()
+        ),
+    )
+    assert result.moved == 1
+    assert (action.folder / "folder.ico").is_file()
+    assert (action.folder / "desktop.ini").is_file()
+
+    undo_run(result.log_path)
+
+    assert not (action.folder / "folder.ico").exists()
+    assert not (action.folder / "desktop.ini").exists()

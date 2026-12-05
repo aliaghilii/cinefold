@@ -170,12 +170,10 @@ def _restore_entry(entry: dict[str, Any], outcomes: list[UndoOutcome]) -> None:
         except OSError as exc:
             outcomes.append(UndoOutcome(str(sidecar_source), "failed", str(exc)))
 
+    # Remove only the icon files this exact run created. A desktop.ini or .ico
+    # that existed before (or was created by the user later) must survive undo.
     for icon_file in entry.get("icon_files") or []:
         _remove_file(Path(icon_file))
-    # Icons are always stored under these well-known names; remove them even if
-    # the log did not record them (older runs or a skipped setter).
-    for name in ("folder.ico", "desktop.ini"):
-        _remove_file(folder / name)
     if entry.get("folder_created"):
         _remove_folder_if_empty(folder)
 
