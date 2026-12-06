@@ -444,16 +444,17 @@ class CineFoldWindow(ctk.CTk):
         table_frame.grid_rowconfigure(0, weight=1)
         table_frame.grid_columnconfigure(0, weight=1)
         self._configure_tree_style()
-        columns = ("check", "status", "file", "folder", "note")
+        columns = ("check", "type", "status", "file", "folder", "note")
         self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", style=TREE_STYLE)
         headings = {
             "check": "Use",
+            "type": "Type",
             "status": "Status",
             "file": "File",
             "folder": "New folder",
             "note": "Note",
         }
-        widths = {"check": 48, "status": 86, "file": 330, "folder": 410, "note": 360}
+        widths = {"check": 48, "type": 70, "status": 86, "file": 300, "folder": 380, "note": 320}
         for column in columns:
             self.tree.heading(column, text=headings[column])
             self.tree.column(
@@ -694,14 +695,23 @@ class CineFoldWindow(ctk.CTk):
             return LOCKED
         return CHECKED if action_key(action) in self.selected else UNCHECKED
 
-    def _row_values(self, action: PlannedAction) -> tuple[str, str, str, str, str]:
+    def _row_values(self, action: PlannedAction) -> tuple[str, str, str, str, str, str]:
         key = action_key(action)
         check = self._check_mark(action)
         note = action.reason
         if action.status == PlanStatus.REVIEW and key in self.approved:
             note = f"{note} Approved when you apply."
+        media_kind = getattr(action.media, "kind", None) or getattr(
+            action.media.parsed, "media_kind", None
+        )
+        type_label = (
+            "Episode"
+            if str(media_kind).lower().endswith("episode") or str(media_kind) == "episode"
+            else "Movie"
+        )
         return (
             check,
+            type_label,
             action.status.value.upper(),
             display_text(action.source.name, 80),
             display_text(action.folder_name or "—", 70),

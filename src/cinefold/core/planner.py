@@ -13,17 +13,22 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from cinefold.core.errors import TmdbAuthError, TmdbError
 from cinefold.core.models import (
     MediaFile,
+    MediaKind,
     MovieMatch,
     PlannedAction,
     PlanStatus,
     TmdbMovie,
 )
-from cinefold.core.naming import render_folder_name
+from cinefold.core.naming import (
+    render_episode_filename,
+    render_folder_name,
+    render_season_folder_name,
+)
 from cinefold.core.paths import find_sidecars, path_exists
 from cinefold.core.scanner import scan_folder
 from cinefold.core.settings import Settings
@@ -50,6 +55,12 @@ class TmdbLookup(Protocol):
     def search_movies(self, title: str, year: int | None = None) -> list[TmdbMovie]: ...
 
     def get_director(self, movie_id: int) -> str | None: ...
+
+    def search_tv(self, title: str, year: int | None = None) -> list[Any]: ...
+
+    def get_tv(self, show_id: int) -> Any: ...
+
+    def get_season(self, show_id: int, season_number: int) -> Any: ...
 
 
 @dataclass
@@ -143,11 +154,142 @@ def _resolve(media: MediaFile, tmdb: TmdbLookup) -> _Resolution:
     )
 
 
+def _show_cache(tmdb: TmdbLookup) -> dict:
+    cache = getattr(tmdb, "_cinefold_show_cache", None)
+    if not isinstance(cache, dict):
+        cache = {}
+    import contextlib
+
+    with contextlib.suppress(Exception):
+        tmdb._cinefold_show_cache = cache
+    return cache
+
+
+def _season_cache(tmdb: TmdbLookup) -> dict:
+    cache = getattr(tmdb, "_cinefold_season_cache", None)
+    if not isinstance(cache, dict):
+        cache = {}
+    import contextlib
+
+    with contextlib.suppress(Exception):
+        tmdb._cinefold_season_cache = cache
+    return cache
+
+
+def _resolve_show(media: MediaFile, settings: Settings, tmdb: TmdbLookup):
+    parsed = media.parsed
+    cache = _show_cache(tmdb)
+    key = (parsed.title.casefold(), parsed.year)
+    if key in cache:
+        return cache[key]
+    try:
+        candidates = tmdb.search_tv(parsed.title, parsed.year)
+    except Exception:  # noqa: BLE001
+        candidates = []
+    if not candidates and parsed.year is not None:
+        try:
+            candidates = tmdb.search_tv(parsed.title)
+        except Exception:  # noqa: BLE001
+            candidates = []
+    if not candidates:
+        result = (None, None, 0.0, False, "No TMDb match was found.", None)
+        cache[key] = result
+        return result
+
+    ranked = sorted(
+        ((_similarity(parsed.title, getattr(show, "title", "")), show) for show in candidates),
+        key=lambda pair: pair[0],
+        reverse=True,
+    )
+    best_score, best_show = ranked[0]
+    # Also consider original_title.
+    for score, show in ranked:
+        original = getattr(show, "original_title", None)
+        if original:
+            candidate_score = _similarity(parsed.title, original)
+            if candidate_score > score:
+                # reorder not needed; just adjust best if this is best_show
+                pass
+    # Recompute best considering original titles.
+    best_score = 0.0
+    best_show = ranked[0][1]
+    for show in candidates:
+        score = _similarity(parsed.title, getattr(show, "title", ""))
+        original = getattr(show, "original_title", None)
+        if original:
+            score = max(score, _similarity(parsed.title, original))
+        if score > best_score:
+            best_score = score
+            best_show = show
+    ambiguous = False
+    reason = ""
+    # ambiguity check
+    scores = []
+    for show in candidates:
+        score = _similarity(parsed.title, getattr(show, "title", ""))
+        original = getattr(show, "original_title", None)
+        if original:
+            score = max(score, _similarity(parsed.title, original))
+        scores.append((score, show))
+    scores.sort(key=lambda p: p[0], reverse=True)
+    if (
+        len(scores) > 1
+        and scores[0][0] - scores[1][0] < AMBIGUITY_MARGIN
+        and getattr(scores[1][1], "tmdb_id", None) != getattr(scores[0][1], "tmdb_id", None)
+    ):
+        ambiguous = True
+        reason = (
+            f"Two TMDb shows are equally plausible: "
+            f"{getattr(scores[0][1], 'title', '?')} and {getattr(scores[1][1], 'title', '?')}."
+        )
+    best_score = scores[0][0]
+    best_show = scores[0][1]
+
+    # year bonus
+    show_year = getattr(best_show, "year", None)
+    if parsed.year is not None and show_year is not None:
+        if show_year == parsed.year:
+            best_score = min(1.0, best_score + 0.15)
+        elif abs(show_year - parsed.year) <= 1:
+            best_score = min(1.0, best_score + 0.05)
+        else:
+            best_score = max(0.0, best_score - 0.25)
+
+    # get full show
+    show_id = getattr(best_show, "tmdb_id", None)
+    full_show = best_show
+    try:
+        full_show = tmdb.get_tv(show_id)
+    except Exception:  # noqa: BLE001
+        full_show = best_show
+
+    result = (best_show, full_show, best_score, ambiguous, reason, show_id)
+    cache[key] = result
+    return result
+
+
+def _get_season_cached(tmdb: TmdbLookup, show_id: int, season_number: int):
+    cache = _season_cache(tmdb)
+    key = (show_id, season_number)
+    if key in cache:
+        return cache[key]
+    try:
+        season = tmdb.get_season(show_id, season_number)
+    except Exception:  # noqa: BLE001
+        season = None
+    cache[key] = season
+    return season
+
+
 def plan_file(media: MediaFile, settings: Settings, tmdb: TmdbLookup) -> PlannedAction:
     """Build the planned action for a single file."""
     parsed = media.parsed
     root = media.path.parent
     sidecars = find_sidecars(media.path)
+
+    if getattr(media, "kind", None) == MediaKind.EPISODE or parsed.media_kind == MediaKind.EPISODE:
+        return _plan_episode(media, settings, tmdb, parsed, root, sidecars)
+
     fallback_folder_name = render_folder_name(
         settings.folder_template, title=parsed.title, year=parsed.year
     )
@@ -242,7 +384,19 @@ def mark_collision(action: PlannedAction) -> PlannedAction:
     """Turn *action* into a skip when its target already exists."""
     if action.status not in (PlanStatus.READY, PlanStatus.REVIEW):
         return action
-    if path_exists(action.folder):
+    is_episode = (
+        getattr(action.media, "kind", None) == MediaKind.EPISODE
+        or getattr(action.media.parsed, "media_kind", None) == MediaKind.EPISODE
+    )
+    # Idempotency: a file already in its planned location is not a change.
+    try:
+        if action.source.resolve() == action.target.resolve() and path_exists(action.target):
+            action.status = PlanStatus.SKIP
+            action.reason = "The file is already in the target location."
+            return action
+    except OSError:
+        pass
+    if not is_episode and path_exists(action.folder):
         action.status = PlanStatus.SKIP
         action.reason = "The target folder already exists; it was left untouched."
     elif path_exists(action.target):
@@ -250,7 +404,8 @@ def mark_collision(action: PlannedAction) -> PlannedAction:
         action.reason = "A file with that name already exists in the target folder."
     else:
         for sidecar in action.sidecars:
-            if path_exists(action.folder / sidecar.name):
+            sidecar_target = action.folder / sidecar.name
+            if path_exists(sidecar_target):
                 action.status = PlanStatus.SKIP
                 action.reason = "A subtitle with that name already exists in the target folder."
                 break
@@ -283,6 +438,13 @@ def build_plan(
     for action in actions:
         if action.status not in (PlanStatus.READY, PlanStatus.REVIEW):
             continue
+        is_episode = (
+            getattr(action.media, "kind", None) == MediaKind.EPISODE
+            or getattr(action.media.parsed, "media_kind", None) == MediaKind.EPISODE
+        )
+        if is_episode:
+            # Episodes legitimately share a season folder.
+            continue
         key = str(action.folder).casefold()
         if key in seen:
             action.status = PlanStatus.SKIP
@@ -306,3 +468,221 @@ def summarize(actions: list[PlannedAction]) -> dict[str, int]:
     for action in actions:
         counts[action.status.value] += 1
     return counts
+
+
+def _plan_episode(media, settings, tmdb, parsed, root, sidecars) -> PlannedAction:
+    import re as _re
+
+    parent = media.path.parent
+    if _re.match(r"Season\s*\d+", parent.name, _re.IGNORECASE):
+        root = parent.parent.parent if parent.parent.parent.exists() else parent
+    else:
+        root = parent
+    rename = getattr(settings, "rename_episode_files", getattr(settings, "rename_episodes", True))
+    series_template = getattr(settings, "series_folder_template", "{title} ({year})")
+    season_template = getattr(
+        settings,
+        "season_folder_template",
+        getattr(settings, "season_folder_format", "Season {season}"),
+    )
+
+    ext = media.path.suffix
+    original_name = media.path.name
+
+    if not parsed.title.strip():
+        return PlannedAction(
+            media=media,
+            folder=root,
+            target=media.path,
+            folder_name="",
+            status=PlanStatus.ERROR,
+            reason="No usable title could be read from the file name.",
+            sidecars=sidecars,
+        )
+
+    if parsed.season is None or not parsed.episodes:
+        return PlannedAction(
+            media=media,
+            folder=root,
+            target=media.path,
+            folder_name="",
+            status=PlanStatus.REVIEW,
+            reason=(
+                "Absolute or date-based numbering is not supported automatically; review manually."
+            ),
+            sidecars=sidecars,
+        )
+    if getattr(parsed, "absolute", False):
+        return PlannedAction(
+            media=media,
+            folder=root,
+            target=media.path,
+            folder_name="",
+            status=PlanStatus.REVIEW,
+            reason="Absolute or anime-style numbering is flagged for review.",
+            sidecars=sidecars,
+        )
+
+    best_show, full_show, best_score, ambiguous, reason, show_id = _resolve_show(
+        media, settings, tmdb
+    )
+
+    if best_show is None:
+        action = PlannedAction(
+            media=media,
+            folder=root,
+            target=media.path,
+            folder_name="",
+            status=PlanStatus.ERROR,
+            reason=reason or "No TMDb match was found.",
+            sidecars=sidecars,
+        )
+        return mark_collision(action)
+
+    show_title = getattr(full_show, "title", None) or getattr(best_show, "title", parsed.title)
+    show_year = getattr(full_show, "year", None)
+    if show_year is None:
+        show_year = getattr(best_show, "year", None)
+    show_poster = getattr(full_show, "poster_path", None)
+    if show_poster is None:
+        show_poster = getattr(best_show, "poster_path", None)
+
+    show_tmdb_id = getattr(full_show, "tmdb_id", None)
+    if show_tmdb_id is None:
+        show_tmdb_id = getattr(best_show, "tmdb_id", None)
+
+    # cross-check episode exists
+    season_number = parsed.season
+    season = _get_season_cached(tmdb, show_tmdb_id, season_number)
+    season_poster = None
+    episode_exists = False
+    season_episodes = []
+    if season is not None:
+        season_poster = getattr(season, "poster_path", None)
+        season_episodes = getattr(season, "episodes", []) or []
+        episode_numbers = set(parsed.episodes)
+        available = {getattr(ep, "episode", None) for ep in season_episodes}
+        if episode_numbers and episode_numbers.issubset({e for e in available if e is not None}):
+            episode_exists = True
+    if season is None or not episode_exists:
+        return PlannedAction(
+            media=media,
+            folder=root,
+            target=media.path,
+            folder_name="",
+            status=PlanStatus.REVIEW,
+            reason="The episode number does not exist in TMDb for that season.",
+            sidecars=sidecars,
+        )
+
+    if ambiguous:
+        return PlannedAction(
+            media=media,
+            folder=root,
+            target=media.path,
+            folder_name="",
+            status=PlanStatus.REVIEW,
+            reason=reason,
+            sidecars=sidecars,
+        )
+    if best_score < ACCEPT_SCORE:
+        return PlannedAction(
+            media=media,
+            folder=root,
+            target=media.path,
+            folder_name="",
+            status=PlanStatus.REVIEW,
+            reason=f"Low TMDb confidence ({best_score:.2f}); check the match before applying.",
+            sidecars=sidecars,
+        )
+
+    show_match = MovieMatch(
+        movie=TmdbMovie(
+            tmdb_id=show_tmdb_id,
+            title=show_title,
+            original_title=getattr(full_show, "original_title", None)
+            or getattr(best_show, "original_title", None),
+            year=show_year,
+            poster_path=show_poster,
+        ),
+        director=None,
+        score=best_score,
+        ambiguous=ambiguous,
+        reason=reason,
+    )
+
+    season_poster_path = season_poster or show_poster
+    season_match = MovieMatch(
+        movie=TmdbMovie(
+            tmdb_id=show_tmdb_id,
+            title=show_title,
+            original_title=getattr(full_show, "original_title", None)
+            or getattr(best_show, "original_title", None),
+            year=show_year,
+            poster_path=season_poster_path,
+        ),
+        director=None,
+        score=best_score,
+    )
+
+    show_folder_name = render_folder_name(
+        series_template,
+        title=show_title,
+        year=show_year,
+        original_title=getattr(full_show, "original_title", None)
+        or getattr(best_show, "original_title", None),
+        tmdb_id=show_tmdb_id,
+    )
+    show_folder = root / show_folder_name
+    season_folder_name = render_season_folder_name(season_template, season_number)
+    season_folder = show_folder / season_folder_name
+
+    # episode titles
+    title_map = {getattr(ep, "episode", None): getattr(ep, "title", None) for ep in season_episodes}
+    episode_titles = [title_map.get(ep) for ep in parsed.episodes]
+    # Prefer TMDb episode titles; fall back to the parsed title only when missing.
+    episode_titles = [
+        (t if t else parsed.episode_title) if len(parsed.episodes) == 1 else t
+        for t in episode_titles
+    ]
+    if not episode_titles:
+        episode_titles = [parsed.episode_title]
+
+    new_name = render_episode_filename(
+        show_title,
+        season_number,
+        parsed.episodes,
+        episode_titles[0] if len(episode_titles) == 1 else None,
+        ext,
+        rename=rename,
+        original_name=original_name,
+        episode_titles=episode_titles,
+    )
+    if not rename:
+        new_name = original_name
+
+    action = PlannedAction(
+        media=media,
+        folder=season_folder,
+        target=season_folder / new_name,
+        folder_name=season_folder_name,
+        status=PlanStatus.READY,
+        match=season_match,
+        show_match=show_match,
+        season_poster_path=season_poster_path,
+        sidecars=sidecars,
+        season_number=season_number,
+        episode_numbers=parsed.episodes,
+    )
+    action.show_folder = show_folder
+
+    if show_folder_name in ("", "Untitled"):
+        action.status = PlanStatus.ERROR
+        action.reason = "The folder name template produced an empty name."
+    elif parsed.confidence < MIN_PARSE_CONFIDENCE:
+        action.status = PlanStatus.REVIEW
+        action.reason = "The file name is hard to parse; check the match before applying."
+    elif not rename:
+        pass
+
+    return mark_collision(action)

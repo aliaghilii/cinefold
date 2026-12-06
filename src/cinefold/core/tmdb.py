@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 import requests
 
 from cinefold.core.errors import TmdbAuthError, TmdbError, TmdbNotFoundError
-from cinefold.core.models import TmdbMovie
+from cinefold.core.models import TmdbEpisode, TmdbMovie, TmdbSeason, TmdbShow
 from cinefold.core.settings import config_dir
 
 BASE_URL = "https://api.themoviedb.org/3"
@@ -89,6 +89,58 @@ class TmdbClient:
             raise TmdbError("TMDb returned an unexpected movie record.")
         return movie
 
+    def search_tv(self, title: str, year: int | None = None) -> list[TmdbShow]:
+        """Search TMDb for a TV show, optionally by first air year."""
+        params: dict[str, str] = {
+            "query": title,
+            "include_adult": "false",
+            "language": self.language,
+        }
+        if year is not None:
+            params["first_air_date_year"] = str(year)
+        payload = self._request("/search/tv", params)
+        results = payload.get("results")
+        if not isinstance(results, list):
+            return []
+        shows = [self._to_show(item) for item in results if isinstance(item, dict)]
+        return [show for show in shows if show is not None]
+
+    def get_tv(self, show_id: int) -> TmdbShow:
+        """Return the TMDb record for one TV show."""
+        payload = self._request(f"/tv/{int(show_id)}", {})
+        show = self._to_show(payload)
+        if show is None:
+            raise TmdbError("TMDb returned an unexpected TV record.")
+        return show
+
+    def get_season(self, show_id: int, season_number: int) -> TmdbSeason:
+        """Return one season of a TV show, with its episodes and poster."""
+        payload = self._request(f"/tv/{int(show_id)}/season/{int(season_number)}", {})
+        season_number_value = payload.get("season_number")
+        try:
+            number = (
+                int(season_number_value) if season_number_value is not None else int(season_number)
+            )
+        except (TypeError, ValueError):
+            number = int(season_number)
+        poster_path = payload.get("poster_path")
+        episodes: list[TmdbEpisode] = []
+        raw_episodes = payload.get("episodes")
+        if isinstance(raw_episodes, list):
+            for item in raw_episodes:
+                if not isinstance(item, dict):
+                    continue
+                ep_number = item.get("episode_number")
+                try:
+                    ep_int = int(ep_number)
+                except (TypeError, ValueError):
+                    continue
+                title = item.get("name") or item.get("title")
+                episodes.append(
+                    TmdbEpisode(season=number, episode=ep_int, title=str(title) if title else None)
+                )
+        return TmdbSeason(season_number=number, poster_path=poster_path, episodes=episodes)
+
     def get_director(self, movie_id: int) -> str | None:
         """Return the first credited director for *movie_id*, if any."""
         payload = self._request(f"/movie/{movie_id}/credits", {})
@@ -119,6 +171,26 @@ class TmdbClient:
             tmdb_id=movie_id,
             title=str(title),
             original_title=item.get("original_title") or None,
+            year=year,
+            poster_path=item.get("poster_path") or None,
+            vote_average=float(vote) if isinstance(vote, int | float) else None,
+        )
+
+    @staticmethod
+    def _to_show(item: dict[str, Any]) -> TmdbShow | None:
+        show_id = item.get("id")
+        if not isinstance(show_id, int):
+            return None
+        title = item.get("name") or item.get("title") or item.get("original_name") or ""
+        first_air = item.get("first_air_date") or ""
+        year = None
+        if isinstance(first_air, str) and len(first_air) >= 4 and first_air[:4].isdigit():
+            year = int(first_air[:4])
+        vote = item.get("vote_average")
+        return TmdbShow(
+            tmdb_id=show_id,
+            title=str(title),
+            original_title=item.get("original_name") or item.get("original_title") or None,
             year=year,
             poster_path=item.get("poster_path") or None,
             vote_average=float(vote) if isinstance(vote, int | float) else None,

@@ -57,6 +57,11 @@ class Settings:
     folder_template: str = DEFAULT_FOLDER_TEMPLATE
     set_folder_icon: bool = True
     language: str = "en-US"
+    series_folder_template: str = "{title} ({year})"
+    season_folder_template: str = "Season {season}"
+    season_folder_format: str = "Season {season}"
+    rename_episode_files: bool = True
+    rename_episodes: bool = True
 
     @staticmethod
     def default_path() -> Path:
@@ -91,6 +96,23 @@ class Settings:
         settings.folder_template = template
         if isinstance(raw.get("set_folder_icon"), bool):
             settings.set_folder_icon = raw["set_folder_icon"]
+        series_template = raw.get("series_folder_template", settings.series_folder_template)
+        if isinstance(series_template, str):
+            settings.series_folder_template = series_template
+        season_template = (
+            raw.get("season_folder_template")
+            or raw.get("season_folder_format")
+            or settings.season_folder_template
+        )
+        if isinstance(season_template, str):
+            settings.season_folder_template = season_template
+            settings.season_folder_format = season_template
+        rename = raw.get(
+            "rename_episode_files", raw.get("rename_episodes", settings.rename_episode_files)
+        )
+        if isinstance(rename, bool):
+            settings.rename_episode_files = rename
+            settings.rename_episodes = rename
         language = raw.get("language", "en-US")
         if isinstance(language, str) and language.strip():
             settings.language = language.strip()

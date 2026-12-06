@@ -17,11 +17,12 @@ import os
 import re
 import unicodedata
 from string import Formatter
+from typing import Any
 
 from guessit import guessit
 
 from cinefold.core.errors import SettingsError
-from cinefold.core.models import ParsedName
+from cinefold.core.models import MediaKind, ParsedName
 from cinefold.core.paths import WINDOWS_ILLEGAL_CHARS, WINDOWS_RESERVED_NAMES
 
 DEFAULT_MAX_FOLDER_NAME_LENGTH = 120
@@ -260,7 +261,7 @@ def _parse_with_regex(stem: str) -> tuple[str, int | None]:
 
 def _parse_with_guessit(stem: str) -> tuple[str, int | None]:
     try:
-        result = guessit(stem, {"type": "movie"})
+        result = guessit(stem)
     except Exception:  # noqa: BLE001 - guessit must never break a scan
         return "", None
     title = result.get("title")
@@ -295,8 +296,33 @@ def _prefer_title(guessit_title: str, regex_title: str) -> tuple[str, bool]:
     return regex_title, True
 
 
+def _has_explicit_season(stem: str) -> bool:
+    return bool(
+        re.search(r"S\d{1,2}E\d", stem, re.IGNORECASE)
+        or re.search(r"\bSeason\s*\d", stem, re.IGNORECASE)
+        or re.search(r"\b\d+x\d+\b", stem, re.IGNORECASE)
+    )
+
+
+def _normalize_episodes(value: Any) -> tuple[int, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, list):
+        result: list[int] = []
+        for item in value:
+            try:
+                result.append(int(item))
+            except (TypeError, ValueError):
+                continue
+        return tuple(result)
+    try:
+        return (int(value),)
+    except (TypeError, ValueError):
+        return ()
+
+
 def parse_filename(filename: str) -> ParsedName:
-    """Extract a title and a year from a movie file name.
+    """Extract a title and a year from a movie or episode file name.
 
     Never raises for malformed input; instead a low confidence is reported so
     the planner can flag the file for manual review.
@@ -305,6 +331,48 @@ def parse_filename(filename: str) -> ParsedName:
     stem = name.rsplit(".", 1)[0] if "." in name else name
     if not stem.strip():
         return ParsedName(title="", year=None, confidence=0.0, source="fallback", raw=filename)
+
+    try:
+        guess = guessit(stem)
+    except Exception:  # noqa: BLE001 - guessit must never break a scan
+        guess = {}
+
+    if isinstance(guess, dict) and guess.get("type") == "episode":
+        title = guess.get("title")
+        if isinstance(title, list):
+            title = title[0] if title else None
+        title = _clean_title(_SEPARATORS.sub(" ", str(title))) if title else ""
+        year = guess.get("year")
+        if isinstance(year, list):
+            year = year[0] if year else None
+        parsed_year = int(year) if isinstance(year, int) and _plausible_year(year) else None
+        season = guess.get("season")
+        try:
+            season = int(season) if season is not None else None
+        except (TypeError, ValueError):
+            season = None
+        episodes = _normalize_episodes(guess.get("episode"))
+        episode_title = guess.get("episode_title")
+        if isinstance(episode_title, list):
+            episode_title = episode_title[0] if episode_title else None
+        episode_title = _clean_title(episode_title) if isinstance(episode_title, str) else None
+        explicit = _has_explicit_season(stem)
+        absolute = not explicit
+        confidence = CONFIDENCE_GUESSIT if explicit else CONFIDENCE_GUESSIT_NO_YEAR
+        if not title:
+            confidence = 0.0
+        return ParsedName(
+            title=title,
+            year=parsed_year,
+            confidence=confidence,
+            source="guessit",
+            raw=filename,
+            media_kind=MediaKind.EPISODE,
+            season=season,
+            episodes=episodes,
+            episode_title=episode_title,
+            absolute=absolute,
+        )
 
     guessit_title, guessit_year = _parse_with_guessit(stem)
     regex_title, regex_year = _parse_with_regex(stem)
@@ -333,3 +401,54 @@ def parse_filename(filename: str) -> ParsedName:
         confidence = 0.0
 
     return ParsedName(title=title, year=year, confidence=confidence, source=source, raw=filename)
+
+
+# ---------------------------------------------------------------------------
+# Series / episode helpers
+# ---------------------------------------------------------------------------
+
+
+def render_season_folder_name(template: str, season: int | None) -> str:
+    """Render a season folder name, zero-padding the season number."""
+    number = 0 if season is None else int(season)
+    padded = f"{number:02d}"
+    text = (
+        (template or "Season {season}")
+        .replace("{season}", padded)
+        .replace("{season_number}", padded)
+    )
+    return sanitize_folder_name(text)
+
+
+def render_episode_filename(
+    show_title: str,
+    season: int | None,
+    episodes: tuple[int, ...] | list[int],
+    episode_title: str | None,
+    ext: str,
+    *,
+    rename: bool = True,
+    original_name: str | None = None,
+    episode_titles: list[str] | None = None,
+) -> str:
+    """Return the new file name for an episode (or the original name)."""
+    if not rename:
+        return original_name or ""
+    eps = list(episodes) if episodes else []
+    ss = f"{(0 if season is None else int(season)):02d}"
+    if len(eps) <= 1:
+        ep_part = f"E{eps[0]:02d}" if eps else "E00"
+    else:
+        ep_part = f"E{eps[0]:02d}" + "".join(f"-E{e:02d}" for e in eps[1:])
+    num_part = f"S{ss}{ep_part}"
+    titles = episode_titles or []
+    title_part = episode_title or ""
+    if len(eps) > 1 and titles:
+        joined = " & ".join(t for t in titles if t)
+        if joined:
+            title_part = joined
+    if title_part:
+        candidate = f"{show_title} - {num_part} - {title_part}{ext}"
+    else:
+        candidate = f"{show_title} - {num_part}{ext}"
+    return sanitize_folder_name(candidate)

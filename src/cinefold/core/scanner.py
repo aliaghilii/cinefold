@@ -10,19 +10,40 @@ from cinefold.core.naming import parse_filename
 from cinefold.core.paths import VIDEO_EXTENSIONS, is_hidden_name, path_is_dir
 
 
-def scan_folder(root: Path) -> list[MediaFile]:
-    """Return the video files directly inside *root*, sorted by name.
+def _collect(root: Path, recursive: bool) -> list[Path]:
+    if not recursive:
+        try:
+            return sorted(root.iterdir(), key=lambda entry: entry.name.casefold())
+        except OSError as exc:
+            raise ScanError(f"Cannot read folder: {root} ({exc})") from exc
+    collected: list[Path] = []
+    try:
+        for entry in root.rglob("*"):
+            collected.append(entry)
+    except OSError as exc:
+        raise ScanError(f"Cannot read folder: {root} ({exc})") from exc
+    collected.sort(key=lambda p: str(p).casefold())
+    return collected
 
-    The scan is intentionally not recursive: a movie collection folder holds
-    loose files, and already-organized folders must be left alone.
+
+def scan_folder(
+    root: Path, *, recursive: bool = False, include_subfolders: bool = False
+) -> list[MediaFile]:
+    """Return the video files inside *root*, sorted by name.
+
+    The scan is not recursive by default: a movie collection folder holds
+    loose files, and already-organized folders must be left alone. Pass
+    ``recursive`` (or ``include_subfolders``) to descend into subfolders,
+    which is needed for torrent-style containers.
     """
     root = Path(root)
     if not path_is_dir(root):
         raise ScanError(f"Folder not found: {root}")
+    do_recursive = bool(recursive or include_subfolders)
     try:
-        entries = sorted(root.iterdir(), key=lambda entry: entry.name.casefold())
-    except OSError as exc:
-        raise ScanError(f"Cannot read folder: {root} ({exc})") from exc
+        entries = _collect(root, do_recursive)
+    except ScanError:
+        raise
 
     files: list[MediaFile] = []
     for entry in entries:
@@ -33,5 +54,6 @@ def scan_folder(root: Path) -> list[MediaFile]:
             continue
         if is_hidden_name(entry.name) or entry.suffix.lower() not in VIDEO_EXTENSIONS:
             continue
-        files.append(MediaFile(path=entry, parsed=parse_filename(entry.name)))
+        parsed = parse_filename(entry.name)
+        files.append(MediaFile(path=entry, parsed=parsed, kind=parsed.media_kind))
     return files

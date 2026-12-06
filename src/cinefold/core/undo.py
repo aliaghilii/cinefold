@@ -150,6 +150,9 @@ def _restore_entry(entry: dict[str, Any], outcomes: list[UndoOutcome]) -> None:
         )
     else:
         try:
+            from cinefold.core.paths import make_dirs as _make_dirs
+
+            _make_dirs(source.parent)
             shutil.move(fs_path(target), fs_path(source))
         except OSError as exc:
             entry["undone_status"] = "failed"
@@ -166,6 +169,9 @@ def _restore_entry(entry: dict[str, Any], outcomes: list[UndoOutcome]) -> None:
         if not path_exists(sidecar_target) or path_exists(sidecar_source):
             continue
         try:
+            from cinefold.core.paths import make_dirs as _make_dirs
+
+            _make_dirs(sidecar_source.parent)
             shutil.move(fs_path(sidecar_target), fs_path(sidecar_source))
         except OSError as exc:
             outcomes.append(UndoOutcome(str(sidecar_source), "failed", str(exc)))
@@ -176,6 +182,11 @@ def _restore_entry(entry: dict[str, Any], outcomes: list[UndoOutcome]) -> None:
         _remove_file(Path(icon_file))
     if entry.get("folder_created"):
         _remove_folder_if_empty(folder)
+        root_text = entry.get("root")
+        root_path = Path(root_text) if root_text else None
+        parent = folder.parent
+        if root_path is None or parent != root_path:
+            _remove_folder_if_empty(parent)
 
 
 def undo_run(log_path: Path) -> UndoResult:
