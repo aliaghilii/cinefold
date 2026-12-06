@@ -68,21 +68,33 @@ def make_dirs(path: os.PathLike[str] | str) -> None:
 
 
 def find_sidecars(video: Path) -> list[Path]:
-    """Return subtitle files next to *video* that share its base name."""
+    """Return subtitle files next to *video* that share its base name.
+
+    Language-suffixed subtitles (``name.fa.srt``, ``name.en.srt``) are
+    included alongside the plain ``name.srt`` form.
+    """
     folder = video.parent
     try:
         entries = list(folder.iterdir())
     except OSError:
         return []
     stem = video.stem.lower()
-    sidecars = [
-        entry
-        for entry in entries
-        if entry != video
-        and entry.suffix.lower() in SUBTITLE_EXTENSIONS
-        and entry.stem.lower() == stem
-        and entry.is_file()
-    ]
+    sidecars: list[Path] = []
+    for entry in entries:
+        if entry == video or not entry.is_file():
+            continue
+        if entry.suffix.lower() not in SUBTITLE_EXTENSIONS:
+            continue
+        entry_stem = entry.stem.lower()
+        if entry_stem == stem:
+            sidecars.append(entry)
+            continue
+        # Language suffix form: ``<video stem>.<lang>.<ext>``.
+        if entry_stem.startswith(stem + "."):
+            suffix_part = entry_stem[len(stem) + 1 :]
+            # Accept a short language code (no further dots) as a sidecar.
+            if suffix_part and "." not in suffix_part:
+                sidecars.append(entry)
     return sorted(sidecars)
 
 

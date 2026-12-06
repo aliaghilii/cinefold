@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from cinefold.core.models import PlannedAction, PlanStatus
+from cinefold.core.models import MediaKind, PlannedAction, PlanStatus
 from cinefold.core.paths import fs_path, make_dirs, path_exists
 from cinefold.core.runlog import new_log, new_run_id, runs_dir, write_log
 from cinefold.core.settings import Settings
@@ -105,7 +105,7 @@ def apply_plan(
 
     result = ApplyResult(run_id=run_id, log_path=log_path)
     for action in applicable:
-        entry, outcome = _apply_one(action, settings=settings, icon_setter=icon_setter)
+        entry, outcome = _apply_one(action, root=root, settings=settings, icon_setter=icon_setter)
         log.entries.append(entry)
         write_log(log_path, log)
         result.outcomes.append(outcome)
@@ -115,9 +115,37 @@ def apply_plan(
     return result
 
 
+def _sidecar_target_name(sidecar: Path, video_source: Path, video_target: Path) -> str:
+    source_stem = video_source.stem
+    sidecar_stem = sidecar.stem
+    remainder = ""
+    lowered_source = source_stem.casefold()
+    lowered_sidecar = sidecar_stem.casefold()
+    if lowered_sidecar == lowered_source:
+        remainder = ""
+    elif lowered_sidecar.startswith(lowered_source + "."):
+        remainder = sidecar_stem[len(source_stem) :]
+    return video_target.stem + remainder + sidecar.suffix
+
+
+def _remove_empty_parents(folder: Path, root: Path) -> None:
+    current = folder.parent
+    while current != root and current != current.parent:
+        if not path_exists(current):
+            break
+        try:
+            if os.listdir(fs_path(current)):
+                break
+        except OSError:
+            break
+        _remove_empty_folder(current)
+        current = current.parent
+
+
 def _apply_one(
     action: PlannedAction,
     *,
+    root: Path,
     settings: Settings,
     icon_setter: IconSetter | None,
 ) -> tuple[dict, ActionOutcome]:
@@ -125,6 +153,7 @@ def _apply_one(
         "source": str(action.source),
         "target": str(action.target),
         "folder": str(action.folder),
+        "root": str(root),
         "folder_created": False,
         "sidecars": [],
         "icon_files": [],
@@ -134,14 +163,34 @@ def _apply_one(
     }
     warnings: list[str] = entry["warnings"]
 
-    if path_exists(action.folder):
+    # For episodes, show/season folders may already exist (merge). Create all needed.
+    is_episode = (
+        getattr(action.media, "kind", None) == MediaKind.EPISODE
+        or getattr(action.media.parsed, "media_kind", None) == MediaKind.EPISODE
+    )
+    folders_to_create = [action.folder]
+    show_folder = getattr(action, "show_folder", None)
+    if show_folder is not None and show_folder != action.folder:
+        folders_to_create.insert(0, show_folder)
+    # Movies must never merge into an existing folder.
+    if not is_episode and path_exists(action.folder):
         entry["error"] = "The target folder already exists; nothing was moved."
         return entry, ActionOutcome(action, "failed", entry["error"])
-    try:
-        make_dirs(action.folder)
-        entry["folder_created"] = True
-    except OSError as exc:
-        entry["error"] = f"Could not create the folder: {_describe_os_error(exc)}"
+    folder_created = False
+    for folder in folders_to_create:
+        if path_exists(folder):
+            continue
+        try:
+            make_dirs(folder)
+            folder_created = True
+        except OSError as exc:
+            entry["error"] = f"Could not create the folder: {_describe_os_error(exc)}"
+            return entry, ActionOutcome(action, "failed", entry["error"])
+    entry["folder_created"] = folder_created
+
+    # Never overwrite: if the target file already exists, fail.
+    if path_exists(action.target):
+        entry["error"] = "A file with that name already exists; nothing was moved."
         return entry, ActionOutcome(action, "failed", entry["error"])
 
     try:
@@ -156,14 +205,22 @@ def _apply_one(
         return entry, ActionOutcome(action, "failed", entry["error"])
 
     for sidecar in action.sidecars:
+        sidecar_target_name = _sidecar_target_name(sidecar, action.source, action.target)
+        sidecar_target = action.folder / sidecar_target_name
         sidecar_entry = {
             "source": str(sidecar),
-            "target": str(action.folder / sidecar.name),
+            "target": str(sidecar_target),
             "status": "failed",
             "error": "",
         }
+        if path_exists(sidecar_target):
+            sidecar_entry["status"] = "skipped"
+            sidecar_entry["error"] = "A file with that name already exists."
+            warnings.append(f"Subtitle not moved: {sidecar.name} ({sidecar_entry['error']})")
+            entry["sidecars"].append(sidecar_entry)
+            continue
         try:
-            _move_file(sidecar, action.folder / sidecar.name)
+            _move_file(sidecar, sidecar_target)
             sidecar_entry["status"] = "moved"
         except FileExistsError:
             sidecar_entry["status"] = "skipped"
@@ -174,12 +231,33 @@ def _apply_one(
             warnings.append(f"Subtitle not moved: {sidecar.name} ({sidecar_entry['error']})")
         entry["sidecars"].append(sidecar_entry)
 
+    # Remove now-empty source folders (torrent containers), never the root.
+    _remove_empty_parents(action.source, root)
+
     if settings.set_folder_icon and icon_setter is not None:
         try:
             created = icon_setter(action)
             entry["icon_files"] = [str(path) for path in created]
         except Exception as exc:  # noqa: BLE001 - icons must never block a move
             warnings.append(f"Folder icon could not be set: {exc}")
+        show_folder = getattr(action, "show_folder", None)
+        show_match = getattr(action, "show_match", None)
+        if show_folder is not None and show_match is not None and show_folder != action.folder:
+            try:
+                from cinefold.core.models import PlannedAction as _PA
+
+                fake = _PA(
+                    media=action.media,
+                    folder=show_folder,
+                    target=show_folder / action.target.name,
+                    folder_name=show_folder.name,
+                    status=action.status,
+                    match=show_match,
+                )
+                created = icon_setter(fake)
+                entry["icon_files"].extend(str(path) for path in created)
+            except Exception as exc:  # noqa: BLE001
+                warnings.append(f"Folder icon could not be set: {exc}")
 
     entry["status"] = "moved"
     return entry, ActionOutcome(action, "moved")

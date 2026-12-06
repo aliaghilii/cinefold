@@ -9,7 +9,7 @@ from __future__ import annotations
 
 APP_NAME = "CineFold"
 APP_DISPLAY_NAME = "CineFold"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 APP_DESCRIPTION = (
     "Organize messy movie files into clean folders named from TMDb metadata, "
     "with the movie poster as the folder icon."

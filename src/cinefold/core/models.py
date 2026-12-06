@@ -17,6 +17,13 @@ class PlanStatus(StrEnum):
     ERROR = "error"
 
 
+class MediaKind(StrEnum):
+    """What kind of media a scanned file contains."""
+
+    MOVIE = "movie"
+    EPISODE = "episode"
+
+
 @dataclass(frozen=True)
 class ParsedName:
     """Title and year extracted from a file name."""
@@ -26,6 +33,11 @@ class ParsedName:
     confidence: float
     source: str
     raw: str = ""
+    media_kind: MediaKind = MediaKind.MOVIE
+    season: int | None = None
+    episodes: tuple[int, ...] = ()
+    episode_title: str | None = None
+    absolute: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -33,6 +45,11 @@ class ParsedName:
             "year": self.year,
             "confidence": self.confidence,
             "source": self.source,
+            "media_kind": self.media_kind.value,
+            "season": self.season,
+            "episodes": list(self.episodes),
+            "episode_title": self.episode_title,
+            "absolute": self.absolute,
         }
 
 
@@ -42,6 +59,12 @@ class MediaFile:
 
     path: Path
     parsed: ParsedName
+    kind: MediaKind = MediaKind.MOVIE
+
+    def __post_init__(self) -> None:
+        # Keep ``kind`` in sync with the parsed name when callers omit it.
+        if self.kind is None:
+            object.__setattr__(self, "kind", self.parsed.media_kind)
 
 
 @dataclass(frozen=True)
@@ -56,24 +79,66 @@ class TmdbMovie:
     vote_average: float | None = None
 
 
+# Aliases used for TV shows so callers can name them either way.
+@dataclass(frozen=True)
+class TmdbShow:
+    """The subset of a TMDb TV show record that CineFold uses."""
+
+    tmdb_id: int
+    title: str
+    original_title: str | None
+    year: int | None
+    poster_path: str | None
+    vote_average: float | None = None
+
+
+TmdbSeries = TmdbShow
+TmdbTv = TmdbShow
+TmdbTvShow = TmdbShow
+
+
+@dataclass(frozen=True)
+class TmdbEpisode:
+    """One episode inside a TMDb season."""
+
+    season: int
+    episode: int
+    title: str | None = None
+
+
+@dataclass(frozen=True)
+class TmdbSeason:
+    """A TMDb season: its poster and episode list."""
+
+    season_number: int
+    poster_path: str | None = None
+    episodes: list[TmdbEpisode] = field(default_factory=list)
+
+
 @dataclass
 class MovieMatch:
     """A TMDb candidate selected for a parsed file name."""
 
-    movie: TmdbMovie
+    movie: Any
     director: str | None
     score: float
     ambiguous: bool = False
     reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
+        movie = self.movie
+        poster_path = getattr(movie, "poster_path", None)
+        tmdb_id = getattr(movie, "tmdb_id", None)
+        title = getattr(movie, "title", None)
+        year = getattr(movie, "year", None)
+        original_title = getattr(movie, "original_title", None)
         return {
-            "tmdb_id": self.movie.tmdb_id,
-            "title": self.movie.title,
-            "original_title": self.movie.original_title,
-            "year": self.movie.year,
+            "tmdb_id": tmdb_id,
+            "title": title,
+            "original_title": original_title,
+            "year": year,
             "director": self.director,
-            "poster_path": self.movie.poster_path,
+            "poster_path": poster_path,
             "score": round(self.score, 3),
             "ambiguous": self.ambiguous,
         }
@@ -93,6 +158,13 @@ class PlannedAction:
     sidecars: list[Path] = field(default_factory=list)
     #: True when the user picked this TMDb movie by hand instead of the planner.
     manual: bool = False
+    # Series-specific fields.
+    show_folder: Path | None = None
+    season_number: int | None = None
+    episode_numbers: tuple[int, ...] = ()
+    season_poster_path: str | None = None
+    show_match: MovieMatch | None = None
+    sidecar_targets: list[str] | None = None
 
     @property
     def source(self) -> Path:
@@ -110,6 +182,9 @@ class PlannedAction:
             "match": self.match.to_dict() if self.match else None,
             "sidecars": [str(path) for path in self.sidecars],
             "manual": self.manual,
+            "show_folder": str(self.show_folder) if self.show_folder is not None else None,
+            "season_number": self.season_number,
+            "episode_numbers": list(self.episode_numbers),
         }
 
 
