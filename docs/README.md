@@ -30,4 +30,4 @@ The READMEs describe the current `0.1.0` app. These items are placeholders or de
 - **Release downloads:** no GitHub release has been published yet. The install section points to the Releases page and tells readers to use the source install if no build is available.
 - **Latest release badge:** the badge will show no release until the first tagged release is published.
 - **TV series and subtitle downloads:** both are clearly marked as roadmap items, not current features.
-- **No manual TMDb match picker:** the limitations section says a wrong match can be rejected or fixed by renaming the file, not changed inside the app.
+- **Manual match choices:** the GUI picker and CLI `--match` exist, but a hand-picked movie is remembered for the current scan only. Both READMEs state this in the limitations section.

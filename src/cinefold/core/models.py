@@ -91,6 +91,8 @@ class PlannedAction:
     reason: str = ""
     match: MovieMatch | None = None
     sidecars: list[Path] = field(default_factory=list)
+    #: True when the user picked this TMDb movie by hand instead of the planner.
+    manual: bool = False
 
     @property
     def source(self) -> Path:
@@ -107,6 +109,7 @@ class PlannedAction:
             "parsed": self.media.parsed.to_dict(),
             "match": self.match.to_dict() if self.match else None,
             "sidecars": [str(path) for path in self.sidecars],
+            "manual": self.manual,
         }
 
 

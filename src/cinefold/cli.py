@@ -17,6 +17,7 @@ from cinefold.appinfo import APP_DESCRIPTION, APP_NAME, APP_VERSION
 from cinefold.core.errors import CineFoldError, SettingsError, TmdbAuthError
 from cinefold.core.executor import apply_plan
 from cinefold.core.icons import make_icon_setter
+from cinefold.core.matching import apply_manual_match, lookup_movie_input
 from cinefold.core.models import PlannedAction, PlanStatus
 from cinefold.core.planner import plan_folder, summarize
 from cinefold.core.runlog import runs_dir
@@ -85,11 +86,44 @@ def _print_plan(actions: list[PlannedAction]) -> None:
     )
 
 
+def _apply_match_overrides(
+    actions: list[PlannedAction],
+    specs: list[str] | None,
+    settings: Settings,
+    tmdb: TmdbClient,
+) -> list[PlannedAction]:
+    """Re-plan the files named in ``--match FILE=TMDB_ID`` specifications."""
+    if not specs:
+        return actions
+    updated = list(actions)
+    indexes = {action.source.name.casefold(): index for index, action in enumerate(updated)}
+    for spec in specs:
+        name, separator, value = spec.rpartition("=")
+        name = Path(name.strip().strip('"').replace("\\", "/")).name
+        value = value.strip().strip('"')
+        if not separator or not name or not value:
+            raise CineFoldError(f"Bad --match value {spec!r}; use FILE=TMDB_ID.")
+        index = indexes.get(name.casefold())
+        if index is None:
+            raise CineFoldError(f"--match {spec!r}: no scanned file is named {name!r}.")
+        candidate = lookup_movie_input(tmdb, value)
+        updated[index] = apply_manual_match(
+            updated[index],
+            settings,
+            candidate.movie,
+            candidate.director,
+            reason="Matched by hand with --match.",
+        )
+    return updated
+
+
 def cmd_preview(args: argparse.Namespace) -> int:
     settings = Settings.load()
     if not _require_key(settings):
         return 1
-    actions = plan_folder(Path(args.folder), settings, _make_client(settings))
+    client = _make_client(settings)
+    actions = plan_folder(Path(args.folder), settings, client)
+    actions = _apply_match_overrides(actions, args.match, settings, client)
     if args.json:
         payload = [action.to_dict() for action in actions]
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -105,7 +139,9 @@ def cmd_apply(args: argparse.Namespace) -> int:
     if not _require_key(settings):
         return 1
     root = Path(args.folder)
-    actions = plan_folder(root, settings, _make_client(settings))
+    client = _make_client(settings)
+    actions = plan_folder(root, settings, client)
+    actions = _apply_match_overrides(actions, args.match, settings, client)
     if args.include_review:
         for action in actions:
             if action.status == PlanStatus.REVIEW:
@@ -211,6 +247,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     preview.add_argument("folder", help="folder containing loose movie files")
     preview.add_argument("--json", action="store_true", help="print the plan as JSON")
+    preview.add_argument(
+        "--match",
+        action="append",
+        metavar="FILE=TMDB_ID",
+        help="use a specific TMDb movie for one file (repeatable)",
+    )
     preview.set_defaults(func=cmd_preview)
 
     apply = subparsers.add_parser("apply", help="organize files (needs --yes to move)")
@@ -223,6 +265,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     apply.add_argument(
         "--no-icon", action="store_true", help="do not set the poster as folder icon"
+    )
+    apply.add_argument(
+        "--match",
+        action="append",
+        metavar="FILE=TMDB_ID",
+        help="use a specific TMDb movie for one file (repeatable)",
     )
     apply.set_defaults(func=cmd_apply)
 

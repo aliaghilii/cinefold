@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 import requests
 
-from cinefold.core.errors import TmdbAuthError, TmdbError
+from cinefold.core.errors import TmdbAuthError, TmdbError, TmdbNotFoundError
 from cinefold.core.tmdb import TmdbClient, poster_url
 
 SEARCH_PAYLOAD = {
@@ -201,6 +201,34 @@ def test_get_director_returns_none_when_missing(tmp_path: Path) -> None:
     session = FakeSession([FakeResponse(200, {"crew": []})])
     client = make_client(session, cache_dir=tmp_path)
     assert client.get_director(123) is None
+
+
+def test_get_movie_reads_one_record(tmp_path: Path) -> None:
+    payload = {
+        "id": 10719,
+        "title": "Frenzy",
+        "original_title": "Frenzy",
+        "release_date": "1972-05-25",
+        "poster_path": "/frenzy.jpg",
+    }
+    session = FakeSession([FakeResponse(200, payload)])
+    client = make_client(session, cache_dir=tmp_path)
+
+    movie = client.get_movie(10719)
+
+    assert movie.tmdb_id == 10719
+    assert movie.title == "Frenzy"
+    assert movie.year == 1972
+    assert session.calls[0]["url"].endswith("/movie/10719")
+
+
+def test_get_movie_reports_a_missing_id(tmp_path: Path) -> None:
+    session = FakeSession([FakeResponse(404, {"status_message": "not found"})])
+    client = make_client(session, cache_dir=tmp_path)
+
+    with pytest.raises(TmdbNotFoundError):
+        client.get_movie(1)
+    assert len(session.calls) == 1
 
 
 def test_poster_url() -> None:

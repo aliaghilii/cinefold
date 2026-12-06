@@ -30,7 +30,8 @@ from cinefold.appinfo import (
 )
 from cinefold.core.errors import CineFoldError
 from cinefold.core.executor import ApplyResult
-from cinefold.core.models import PlannedAction, PlanStatus
+from cinefold.core.matching import apply_manual_match, lookup_movie_input, search_candidates
+from cinefold.core.models import PlannedAction, PlanStatus, TmdbMovie
 from cinefold.core.naming import validate_template
 from cinefold.core.planner import summarize
 from cinefold.core.settings import Settings
@@ -45,6 +46,7 @@ from cinefold.gui.controller import (
     selected_counts,
     undo_last_run,
 )
+from cinefold.gui.match_dialog import ChangeMatchDialog
 from cinefold.gui.text import display_text
 
 TREE_STYLE = "Preview.Treeview"
@@ -422,6 +424,16 @@ class CineFoldWindow(ctk.CTk):
             command=self.clear_selection,
         )
         self.clear_button.pack(side="left", padx=(8, 0))
+        self.match_button = ctk.CTkButton(
+            toolbar,
+            text="Change match…",
+            width=130,
+            fg_color="#3a3d42",
+            hover_color="#484c53",
+            state="disabled",
+            command=self.change_match,
+        )
+        self.match_button.pack(side="left", padx=(8, 0))
         self.selection_label = ctk.CTkLabel(
             toolbar, text="Nothing selected", font=self._fonts["body"], anchor="w"
         )
@@ -462,6 +474,7 @@ class CineFoldWindow(ctk.CTk):
         self.tree.bind("<Button-1>", self._on_tree_click)
         self.tree.bind("<space>", self._on_tree_space)
         self.tree.bind("<Double-1>", self._on_tree_double_click)
+        self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
 
         footer = ctk.CTkFrame(self, fg_color="transparent")
         footer.grid(row=5, column=0, sticky="ew", padx=18, pady=(0, 14))
@@ -737,6 +750,77 @@ class CineFoldWindow(ctk.CTk):
         if action is not None and not self._busy:
             self._toggle_row(action)
         return "break"
+
+    def _on_tree_select(self, _event: tk.Event) -> None:
+        self._update_controls()
+
+    def _focused_action(self) -> PlannedAction | None:
+        return self._row_actions.get(self.tree.focus())
+
+    def _can_change_match(self) -> bool:
+        action = self._focused_action()
+        return action is not None and action.status in (
+            PlanStatus.READY,
+            PlanStatus.REVIEW,
+            PlanStatus.ERROR,
+        )
+
+    def change_match(self) -> None:
+        """Open the TMDb picker for the focused row."""
+        if self._busy:
+            return
+        action = self._focused_action()
+        if action is None or action.status not in (
+            PlanStatus.READY,
+            PlanStatus.REVIEW,
+            PlanStatus.ERROR,
+        ):
+            messagebox.showinfo(
+                APP_DISPLAY_NAME,
+                "Select a row first. Any READY, REVIEW, or ERROR row can be matched by hand.",
+                parent=self,
+            )
+            return
+        client = _make_client(self.settings)
+        dialog = ChangeMatchDialog(
+            self,
+            source_name=action.source.name,
+            title=action.media.parsed.title,
+            year=action.media.parsed.year,
+            on_choose=lambda movie, director: self._manual_match_chosen(action, movie, director),
+            search=lambda title, year: search_candidates(client, title, year),
+            lookup=lambda text: lookup_movie_input(client, text),
+        )
+        dialog.after(200, dialog.focus_set)
+
+    def _manual_match_chosen(
+        self, action: PlannedAction, movie: TmdbMovie, director: str | None
+    ) -> None:
+        """Replace one row with a hand-matched plan; leave it unchecked."""
+        updated = apply_manual_match(action, self.settings, movie, director)
+        key = action_key(action)
+        for index, existing in enumerate(self.actions):
+            if action_key(existing) == key:
+                self.actions[index] = updated
+                break
+        self.selected.discard(key)
+        self.approved.discard(key)
+        item = self._rows.get(key)
+        if item is not None:
+            self._row_actions[item] = updated
+            self.tree.focus(item)
+        self._refresh_row(updated)
+        self._update_selection_label()
+        if updated.status == PlanStatus.ERROR:
+            self._set_status(updated.reason, error=True)
+        elif updated.status == PlanStatus.SKIP:
+            self._set_status(updated.reason)
+        else:
+            self._set_status(
+                f"{display_text(updated.source.name, 60)} now matches "
+                f"{display_text(updated.folder_name, 60)}. "
+                "The row is unchecked; tick it to apply."
+            )
 
     def _on_tree_double_click(self, event: tk.Event) -> str | None:
         if self.tree.identify_column(event.x) == "#1":
@@ -1032,6 +1116,9 @@ class CineFoldWindow(ctk.CTk):
         self.browse_button.configure(state="disabled" if busy else "normal")
         self.select_ready_button.configure(state="disabled" if busy else "normal")
         self.clear_button.configure(state="disabled" if busy else "normal")
+        self.match_button.configure(
+            state="normal" if not busy and self._can_change_match() else "disabled"
+        )
         self.cancel_button.configure(
             state="normal" if self._scanning and not self._cancel_event.is_set() else "disabled"
         )

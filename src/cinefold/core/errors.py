@@ -21,3 +21,7 @@ class TmdbError(CineFoldError):
 
 class TmdbAuthError(TmdbError):
     """TMDb rejected the configured API key (or no key is configured)."""
+
+
+class TmdbNotFoundError(TmdbError):
+    """TMDb has no record for the requested movie id."""

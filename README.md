@@ -64,6 +64,7 @@ CineFold does the repetitive part while keeping you in control:
 - **Poster folder icons.** Writes `folder.ico` and `desktop.ini` so Explorer shows the poster. Existing icons are left untouched.
 - **Preview first.** The GUI and `cinefold preview` are read-only.
 - **Review before applying.** `READY`, `REVIEW`, `SKIP`, and `ERROR` rows make uncertainty visible instead of guessing silently.
+- **Manual match picker.** For any `READY`, `REVIEW`, or `ERROR` row, **Change match…** searches TMDb, lists up to eight results with poster, title, year, and director, and accepts a pasted TMDb movie id or link. The row is re-planned and stays unchecked until you tick it.
 - **Safe by default.** Never overwrites a file or folder. Every apply run that moves a file writes a JSON log.
 - **Undo.** Restores the files moved by a run and removes only the icon files and empty folders that run created.
 - **GUI and CLI.** The desktop app is for browsing and reviewing; the CLI is for repeatable runs and scripting.
@@ -182,8 +183,8 @@ Or launch **CineFold** from the Start menu.
 2. Choose the folder with your loose movie files, for example `D:\Movies`.
 3. Click **Scan**. Nothing is moved; CineFold only reads the folder and queries TMDb.
 4. Review the table. **READY** rows are selected. **REVIEW** rows are not selected.
-5. Double-click a row to see the parsed title, TMDb match, score, and target folder.
-6. Tick a **REVIEW** row only when the match is correct. Ticking it approves that row for this run.
+5. Double-click a row to see the parsed title, TMDb match, score, and target folder. If the movie is wrong, select the row and click **Change match…**.
+6. Tick a **REVIEW** row (or a row you changed by hand) only when the match is correct. Ticking it approves that row for this run.
 7. Click **Apply selected** and confirm.
 8. If the result is wrong, click **Undo last run**.
 
@@ -201,6 +202,9 @@ cinefold apply "D:\Movies" --yes
 # Apply confident matches and approve every REVIEW row
 cinefold apply "D:\Movies" --yes --include-review
 
+# Override the match for one file with a TMDb movie id
+cinefold apply "D:\Movies" --yes --match "Frenzy.1972.720p.BRrip.x264.YIFY.Sermovie.mkv=573"
+
 # Skip folder icons
 cinefold apply "D:\Movies" --yes --no-icon
 
@@ -217,6 +221,7 @@ cinefold undo
 | `cinefold apply "D:\Movies"` | Dry run: shows the plan, moves nothing. |
 | `cinefold apply "D:\Movies" --yes` | Applies `READY` rows. |
 | `cinefold apply "D:\Movies" --yes --include-review` | Also applies `REVIEW` rows. |
+| `cinefold apply "D:\Movies" --match "FILE=TMDB_ID"` | Uses that TMDb movie for one file; repeatable. Works with `preview` too. |
 | `cinefold apply "D:\Movies" --yes --no-icon` | Applies without setting folder icons. |
 | `cinefold undo` | Undoes the newest run that has not been undone. |
 | `cinefold undo --list` | Lists recorded runs. |
@@ -263,6 +268,14 @@ A match becomes `REVIEW` when:
 CLI `--include-review` approves every `REVIEW` row in that run. In the GUI, only the rows you tick are approved, which is the safer choice for a mixed folder.
 
 For details, double-click a row in the GUI. It shows the parsed title and year, parse confidence, TMDb title and year, director, match score, target folder, and the reason for the status.
+
+### Changing a match by hand
+
+Select a row (any `READY`, `REVIEW`, or `ERROR` row) and click **Change match…**. The dialog searches TMDb in the background and shows up to eight results with a poster thumbnail, title, year, and director when TMDb has one. You can retry the search with another title or year, or paste a TMDb movie id or a `themoviedb.org/movie/...` link.
+
+Picking a result re-plans that row: the folder name is rendered from your template again and the poster of the chosen movie is used for the folder icon. The row is marked as matched by hand and stays unchecked, so you still decide whether to apply it. A chosen movie that would collide with an existing folder is shown as `SKIP`.
+
+Manual choices are kept for the current scan only. A new scan starts from the automatic match again. On the command line, the same override is available as `--match "FILE=TMDB_ID"`.
 
 ## Folder templates
 
@@ -364,7 +377,9 @@ Do not tick that `REVIEW` row. Double-click it to see the parsed title, year, an
 
 The most reliable fix is to make the file name unambiguous: use the exact title and the release year, for example `Frenzy (1972).mkv`, then scan again. A year is especially important for remakes and films with the same name.
 
-CineFold 0.1.0 cannot replace a wrong match with another TMDb result inside the app. Approving a row accepts the shown match, so leave it unchecked and fix the file name instead.
+To replace the match, select the row and click **Change match…**. Search with a clearer title or year, or paste the correct TMDb movie id or link, and pick the result. The row is re-planned and stays unchecked until you tick it. On the command line, use `cinefold apply "D:\Movies" --yes --match "FILE=TMDB_ID"`.
+
+Fixing the file name is still worth it: the parsed name is what the next scan starts with, and manual choices are not saved between scans.
 
 ### Long paths
 
@@ -406,7 +421,7 @@ Not yet. It handles movies only, and it moves subtitle files that already sit ne
 - **Movies only.** TV series, episodes, and season folders are not supported.
 - **One flat folder at a time.** The scan is not recursive, and one run handles one root folder.
 - **Video names are not changed.** Only the folder name is generated from TMDb.
-- **No manual match picker.** You can approve or reject a `REVIEW` row, but not choose a different TMDb result.
+- **Manual matches are not saved.** A hand-picked TMDb movie applies to the current scan only; there is no persistent override list yet.
 - **Subtitles are only moved.** They are not downloaded, translated, renamed, or synchronized.
 - **No subtitle matching beyond the base name.** A subtitle must have the same base name as the video.
 - **TMDb only.** There is no IMDb, TVDB, or local metadata provider.

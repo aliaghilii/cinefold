@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from cinefold.core.errors import TmdbNotFoundError
 from cinefold.core.models import TmdbMovie
 from cinefold.core.settings import Settings
 
@@ -52,6 +53,15 @@ class FakeTmdb:
         if self.fail_with is not None:
             raise self.fail_with
         return self.directors.get(movie_id)
+
+    def get_movie(self, movie_id: int) -> TmdbMovie:
+        if self.fail_with is not None:
+            raise self.fail_with
+        for movies in self.movies.values():
+            for movie in movies:
+                if movie.tmdb_id == movie_id:
+                    return movie
+        raise TmdbNotFoundError(f"TMDb has no movie with id {movie_id}.")
 
 
 def write_media(folder: Path, name: str, content: str = "video") -> Path:

@@ -19,7 +19,7 @@ from urllib.parse import urlencode
 
 import requests
 
-from cinefold.core.errors import TmdbAuthError, TmdbError
+from cinefold.core.errors import TmdbAuthError, TmdbError, TmdbNotFoundError
 from cinefold.core.models import TmdbMovie
 from cinefold.core.settings import config_dir
 
@@ -80,6 +80,14 @@ class TmdbClient:
             return []
         movies = [self._to_movie(item) for item in results if isinstance(item, dict)]
         return [movie for movie in movies if movie is not None]
+
+    def get_movie(self, movie_id: int) -> TmdbMovie:
+        """Return the TMDb record for *movie_id* (used by manual matching)."""
+        payload = self._request(f"/movie/{int(movie_id)}", {})
+        movie = self._to_movie(payload)
+        if movie is None:
+            raise TmdbError("TMDb returned an unexpected movie record.")
+        return movie
 
     def get_director(self, movie_id: int) -> str | None:
         """Return the first credited director for *movie_id*, if any."""
@@ -166,6 +174,8 @@ class TmdbClient:
                     continue
                 raise TmdbError(f"TMDb is unavailable (HTTP {status}).")
             if status >= 400:
+                if status == 404:
+                    raise TmdbNotFoundError("TMDb could not find that movie.")
                 raise TmdbError(f"TMDb request failed with HTTP {status}.")
 
             try:
