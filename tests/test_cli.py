@@ -181,3 +181,51 @@ def test_include_review_approves_flagged_matches(
     capsys.readouterr()
     assert cli.main(["apply", str(movies), "--yes", "--include-review"]) == 0
     assert not (movies / FRENZY).exists()
+
+
+def test_match_option_uses_the_given_tmdb_id(
+    movies: Path, config_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    use_key()
+    fake = FakeTmdb(
+        {
+            "Frenzy": [
+                make_movie(1, "Frenzy", 1972),
+                make_movie(7, "Frenzy Special Edition", 1975),
+            ]
+        },
+        {1: "Alfred Hitchcock", 7: "Alfred Hitchcock"},
+    )
+    monkeypatch.setattr(cli, "_make_client", lambda _settings: fake)
+
+    assert cli.main(["apply", str(movies), "--yes", "--match", f"{FRENZY}=7"]) == 0
+
+    assert (movies / "Alfred Hitchcock- Frenzy Special Edition 1975" / FRENZY).exists()
+    capsys.readouterr()
+
+
+def test_match_option_reports_an_unknown_file(
+    movies: Path, config_path: Path, tmdb: FakeTmdb, capsys: pytest.CaptureFixture[str]
+) -> None:
+    use_key()
+
+    assert cli.main(["preview", str(movies), "--match", "missing.mkv=1"]) == 1
+    assert "no scanned file" in capsys.readouterr().err
+
+
+def test_match_option_reports_an_unknown_id(
+    movies: Path, config_path: Path, tmdb: FakeTmdb, capsys: pytest.CaptureFixture[str]
+) -> None:
+    use_key()
+
+    assert cli.main(["preview", str(movies), "--match", f"{FRENZY}=999999"]) == 1
+    assert "999999" in capsys.readouterr().err
+
+
+def test_match_option_rejects_a_bad_spec(
+    movies: Path, config_path: Path, tmdb: FakeTmdb, capsys: pytest.CaptureFixture[str]
+) -> None:
+    use_key()
+
+    assert cli.main(["preview", str(movies), "--match", "just-a-name"]) == 1
+    assert "FILE=TMDB_ID" in capsys.readouterr().err

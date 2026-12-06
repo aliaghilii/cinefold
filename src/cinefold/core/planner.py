@@ -188,7 +188,7 @@ def plan_file(media: MediaFile, settings: Settings, tmdb: TmdbLookup) -> Planned
             reason=resolution.reason,
             sidecars=sidecars,
         )
-        return _mark_collision(action)
+        return mark_collision(action)
 
     movie = resolution.movie
     match = MovieMatch(
@@ -235,10 +235,10 @@ def plan_file(media: MediaFile, settings: Settings, tmdb: TmdbLookup) -> Planned
         action.status = PlanStatus.REVIEW
         action.reason = "TMDb has no director for this movie; the folder name is incomplete."
 
-    return _mark_collision(action)
+    return mark_collision(action)
 
 
-def _mark_collision(action: PlannedAction) -> PlannedAction:
+def mark_collision(action: PlannedAction) -> PlannedAction:
     """Turn *action* into a skip when its target already exists."""
     if action.status not in (PlanStatus.READY, PlanStatus.REVIEW):
         return action
