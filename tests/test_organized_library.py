@@ -7,6 +7,7 @@ from pathlib import Path
 from cinefold.core.executor import apply_plan
 from cinefold.core.library import scan_library
 from cinefold.core.models import ActionType, PlanStatus, TmdbEpisode, TmdbSeason, TmdbShow
+from cinefold.core.options import ActionOptions
 from cinefold.core.planner import build_plan
 from cinefold.core.settings import Settings
 from cinefold.core.undo import undo_run
@@ -43,7 +44,7 @@ def make_fake() -> FakeTmdb:
 
 
 def settings_for_tests() -> Settings:
-    return Settings(tmdb_api_key="test-key", language="en-US", rename_episode_files=False)
+    return Settings(tmdb_api_key="test-key", language="en-US", actions=ActionOptions(rename=False))
 
 
 def _organized_library(root: Path) -> tuple[Path, Path]:

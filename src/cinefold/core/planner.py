@@ -33,10 +33,13 @@ from cinefold.core.models import (
     TmdbMovie,
 )
 from cinefold.core.naming import (
+    add_quality_tag,
+    detect_quality_tag,
     render_episode_filename,
     render_folder_name,
     render_season_folder_name,
 )
+from cinefold.core.options import ActionOptions
 from cinefold.core.paths import find_sidecars, path_exists
 from cinefold.core.settings import Settings
 from cinefold.core.shows import AMBIGUITY_MARGIN, identity_for_media, resolve_show
@@ -184,14 +187,38 @@ def _get_season_cached(tmdb: TmdbLookup, show_id: int, season_number: int):
     return season
 
 
+def _options(settings: Settings) -> ActionOptions:
+    """Return the action switches of *settings* (defaulting to all on)."""
+    options = getattr(settings, "actions", None)
+    return options if isinstance(options, ActionOptions) else ActionOptions()
+
+
+def _sidecars(media: MediaFile, options: ActionOptions) -> list[Path]:
+    """Return the subtitles that travel with *media* under *options*."""
+    if not options.subtitles:
+        return []
+    return find_sidecars(media.path)
+
+
 def plan_file(media: MediaFile, settings: Settings, tmdb: TmdbLookup) -> PlannedAction:
     """Build the planned action for a single file."""
     parsed = media.parsed
     root = media.library_root or media.path.parent
-    sidecars = find_sidecars(media.path)
+    options = _options(settings)
+    sidecars = _sidecars(media, options)
 
     if getattr(media, "kind", None) == MediaKind.EPISODE or parsed.media_kind == MediaKind.EPISODE:
         return _plan_episode(media, settings, tmdb, parsed, root, sidecars)
+
+    if not options.move:
+        return PlannedAction(
+            media=media,
+            folder=media.path.parent,
+            target=media.path,
+            folder_name=media.path.parent.name,
+            status=PlanStatus.SKIP,
+            reason="Not planned: moving into organized folders is turned off in the options.",
+        )
 
     fallback_folder_name = render_folder_name(
         settings.folder_template, title=parsed.title, year=parsed.year
@@ -401,13 +428,14 @@ def build_episode_action(
     """
     parsed = media.parsed
     root = media.library_root or media.path.parent
-    sidecars = find_sidecars(media.path)
+    options = _options(settings)
+    sidecars = _sidecars(media, options)
     season_template = getattr(
         settings,
         "season_folder_template",
         getattr(settings, "season_folder_format", "Season {season}"),
     )
-    rename = getattr(settings, "rename_episode_files", getattr(settings, "rename_episodes", True))
+    rename = options.rename
 
     if parsed.season is None or not parsed.episodes:
         return PlannedAction(
@@ -461,9 +489,14 @@ def build_episode_action(
     if len(parsed.episodes) == 1 and not episode_titles:
         episode_titles = [parsed.episode_title]
 
-    show_folder = _show_folder_for(media, settings, show)
-    season_folder = _season_folder_for(media, show_folder, season_number, season_template)
-    show_folder_name = show_folder.name
+    if options.move:
+        show_folder = _show_folder_for(media, settings, show)
+        season_folder = _season_folder_for(media, show_folder, season_number, season_template)
+    else:
+        # Rename-only mode: the file stays where it is, only its name changes.
+        show_folder = media.show_folder
+        season_folder = media.season_folder or media.path.parent
+    show_folder_name = show_folder.name if show_folder is not None else ""
 
     show_match = MovieMatch(
         movie=TmdbMovie(
@@ -502,6 +535,10 @@ def build_episode_action(
     )
     if not rename:
         new_name = media.path.name
+    elif options.quality_tag:
+        quality = detect_quality_tag(media.path.name)
+        if quality:
+            new_name = add_quality_tag(new_name, quality)
 
     identity = identity_for_media(media)
     if not identity.title:
@@ -526,7 +563,7 @@ def build_episode_action(
     )
     action.show_folder = show_folder
 
-    if show_folder_name in ("", "Untitled"):
+    if options.move and show_folder_name in ("", "Untitled"):
         action.status = PlanStatus.ERROR
         action.reason = "The folder name template produced an empty name."
     elif not manual:
@@ -732,7 +769,7 @@ def plan_folder_icons(actions: list[PlannedAction], settings: Settings) -> list[
     A folder that already has an icon or ``desktop.ini`` is skipped with a note
     and never overwritten. Newly created folders get their icon from the move.
     """
-    if not getattr(settings, "set_folder_icon", True):
+    if not _options(settings).icons:
         return []
 
     episode_actions = [
@@ -826,6 +863,8 @@ def plan_folder_renames(actions: list[PlannedAction], settings: Settings) -> lis
     pre-selected. Files are still planned inside the existing folder, so
     applying them without approving the rename stays safe.
     """
+    if not _options(settings).move:
+        return []
     series_template = getattr(settings, "series_folder_template", "{title} ({year})")
     seen: set[Path] = set()
     items: list[PlannedAction] = []

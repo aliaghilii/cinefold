@@ -9,10 +9,10 @@ from __future__ import annotations
 
 APP_NAME = "CineFold"
 APP_DISPLAY_NAME = "CineFold"
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.3.0-dev"
 APP_DESCRIPTION = (
-    "Organize messy movie files into clean folders named from TMDb metadata, "
-    "with the movie poster as the folder icon."
+    "Organize messy movie and TV files into clean folders named from TMDb metadata, "
+    "with the poster as the folder icon."
 )
 APP_AUTHOR = "Ali Aghili"
 APP_REPOSITORY_URL = "https://github.com/aliaghilii/cinefold"

@@ -326,3 +326,62 @@ def test_match_show_rejects_an_unknown_group(
 
     assert cli.main(["preview", str(tmp_path), "--match-show", "Frasier=1"]) == 1
     assert "no show group or file matches" in capsys.readouterr().err
+
+
+def test_only_icons_does_not_plan_moves(
+    movies: Path, config_path: Path, tmdb: FakeTmdb, capsys: pytest.CaptureFixture[str]
+) -> None:
+    use_key()
+
+    assert cli.main(["preview", str(movies), "--only", "icons"]) == 0
+
+    output = capsys.readouterr().out
+    assert "0 move(s)" in output
+    assert "turned off" in output
+
+
+def test_no_rename_keeps_the_original_file_name(
+    tmp_path: Path,
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from cinefold.core.models import TmdbEpisode, TmdbSeason, TmdbShow
+
+    fake = FakeTmdb()
+    fake.shows = {"lost": [TmdbShow(4607, "Lost", "Lost", 2004, "/lost.jpg")]}
+    fake.seasons = {(4607, 1): TmdbSeason(1, "/s1.jpg", [TmdbEpisode(1, 1, "Pilot")])}
+    monkeypatch.setattr(cli, "_make_client", lambda _settings: fake)
+    use_key()
+    write_media(tmp_path, "Lost.S01E01.mkv")
+
+    assert cli.main(["preview", str(tmp_path), "--no-rename"]) == 0
+
+    output = capsys.readouterr().out
+    assert "Lost - S01E01" not in output
+
+
+def test_refresh_icons_command(
+    tmp_path: Path,
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from cinefold.core.icons import RefreshResult
+
+    monkeypatch.setattr(
+        cli, "refresh_icons", lambda folder: RefreshResult(folders=3, ie4uinit="ran")
+    )
+
+    assert cli.main(["refresh-icons", str(tmp_path)]) == 0
+
+    output = capsys.readouterr().out
+    assert "3 folder(s)" in output
+    assert "ran" in output
+
+
+def test_refresh_icons_rejects_a_missing_folder(
+    tmp_path: Path, config_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["refresh-icons", str(tmp_path / "nope")]) == 1
+    assert "Folder not found" in capsys.readouterr().err

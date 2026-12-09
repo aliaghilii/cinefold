@@ -437,6 +437,50 @@ def render_season_folder_name(template: str, season: int | None) -> str:
     return sanitize_folder_name(text)
 
 
+#: Resolution tokens recognised in release names, normalised to a label.
+_QUALITY_LABELS = {
+    "2160p": "2160p",
+    "1080p": "1080p",
+    "1080i": "1080i",
+    "720p": "720p",
+    "576p": "576p",
+    "480p": "480p",
+    "4k": "2160p",
+    "uhd": "2160p",
+}
+
+_QUALITY_PATTERN = re.compile(
+    r"(?<![\w])(2160p|1080[pi]|720p|576p|480p|4k|uhd)(?![\w])", re.IGNORECASE
+)
+
+
+def detect_quality_tag(filename: str) -> str | None:
+    """Return a normalised resolution tag from *filename*, or ``None``.
+
+    Only resolution tokens are used; a release group or codec is never turned
+    into a tag, so the file name stays predictable.
+    """
+    stem = os.path.basename(os.fspath(filename))
+    match = _QUALITY_PATTERN.search(stem)
+    if match is None:
+        return None
+    return _QUALITY_LABELS.get(match.group(1).casefold())
+
+
+def add_quality_tag(filename: str, tag: str | None) -> str:
+    """Return *filename* with ``[tag]`` inserted before its extension."""
+    if not tag:
+        return filename
+    path = os.fspath(filename)
+    marker = f" [{tag}]"
+    if marker in path:
+        return path
+    stem, dot, suffix = path.rpartition(".")
+    if not dot or not stem:
+        return f"{path}{marker}"
+    return f"{stem}{marker}.{suffix}"
+
+
 def render_episode_filename(
     show_title: str,
     season: int | None,

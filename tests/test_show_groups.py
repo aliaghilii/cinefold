@@ -9,6 +9,7 @@ import pytest
 from cinefold.core.library import scan_library
 from cinefold.core.matching import apply_show_match_to_group
 from cinefold.core.models import PlanStatus, TmdbEpisode, TmdbSeason, TmdbShow
+from cinefold.core.options import ActionOptions
 from cinefold.core.planner import build_plan
 from cinefold.core.settings import Settings
 from cinefold.core.shows import find_group, group_actions
@@ -63,7 +64,7 @@ def make_fake() -> FakeTmdb:
 
 def settings_for_tests() -> Settings:
     # Keep file names untouched so "already organized" cases stay zero-move.
-    return Settings(tmdb_api_key="test-key", language="en-US", rename_episode_files=False)
+    return Settings(tmdb_api_key="test-key", language="en-US", actions=ActionOptions(rename=False))
 
 
 def _country_hint_library(root: Path, names: list[str]) -> None:

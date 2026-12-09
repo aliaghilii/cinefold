@@ -10,6 +10,7 @@ import pytest
 from cinefold.core.executor import apply_plan
 from cinefold.core.models import MediaFile, PlannedAction, PlanStatus
 from cinefold.core.naming import parse_filename
+from cinefold.core.options import ActionOptions
 from cinefold.core.paths import path_exists
 from cinefold.core.settings import Settings
 from cinefold.core.undo import UndoError, undo_run
@@ -209,7 +210,7 @@ def test_icon_setter_skipped_when_disabled(tmp_path: Path) -> None:
     apply_plan(
         [action],
         root=movies,
-        settings=Settings(set_folder_icon=False),
+        settings=Settings(actions=ActionOptions(icons=False)),
         log_dir=tmp_path / "runs",
         icon_setter=icon_setter,
     )
