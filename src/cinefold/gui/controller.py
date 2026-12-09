@@ -12,9 +12,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from cinefold.core.executor import ApplyResult, IconSetter, apply_plan
+from cinefold.core.library import (
+    DEFAULT_MAX_DEPTH,
+    DEFAULT_MAX_FILES,
+    ScanResult,
+    scan_library,
+)
 from cinefold.core.models import PlannedAction, PlanStatus
 from cinefold.core.planner import CancelCheck, TmdbLookup, build_plan
-from cinefold.core.scanner import scan_folder
 from cinefold.core.settings import Settings
 from cinefold.core.undo import UndoResult, undo_last
 
@@ -39,19 +44,26 @@ class ScanProgress:
 
 
 def action_key(action: PlannedAction) -> str:
-    """Return the stable key the table uses to remember a row."""
-    return str(action.source)
+    """Return the stable key the table uses to remember a row.
+
+    The kind is part of the key because an icon item and a rename item can
+    point at the same folder.
+    """
+    return f"{action.action_type.value}:{action.source}"
 
 
-def scan_plan(
+def scan_plan_report(
     root: Path,
     settings: Settings,
     tmdb: TmdbLookup,
     *,
+    recursive: bool | None = None,
+    max_depth: int = DEFAULT_MAX_DEPTH,
+    max_files: int = DEFAULT_MAX_FILES,
     on_progress: Callable[[ScanProgress], None] | None = None,
     cancelled: CancelCheck | None = None,
-) -> list[PlannedAction]:
-    """Scan *root* and plan every file without writing anything.
+) -> tuple[list[PlannedAction], ScanResult]:
+    """Scan *root*, return the plan and the scan report (mode, warnings).
 
     Scanning and planning only read the folder and the TMDb cache. The result
     is partial when ``cancelled`` returns True, which the GUI discards.
@@ -61,15 +73,37 @@ def scan_plan(
         if on_progress is not None:
             on_progress(ScanProgress(done=done, total=total, name=name))
 
-    files = scan_folder(Path(root))
-    report(0, len(files), "")
-    return build_plan(
-        files,
+    result = scan_library(Path(root), recursive=recursive, max_depth=max_depth, max_files=max_files)
+    report(0, len(result.files), "")
+    actions = build_plan(
+        result.files,
         settings,
         tmdb,
         on_progress=report,
         cancelled=cancelled,
     )
+    return actions, result
+
+
+def scan_plan(
+    root: Path,
+    settings: Settings,
+    tmdb: TmdbLookup,
+    *,
+    recursive: bool | None = None,
+    on_progress: Callable[[ScanProgress], None] | None = None,
+    cancelled: CancelCheck | None = None,
+) -> list[PlannedAction]:
+    """Scan *root* and plan every file without writing anything."""
+    actions, _report = scan_plan_report(
+        root,
+        settings,
+        tmdb,
+        recursive=recursive,
+        on_progress=on_progress,
+        cancelled=cancelled,
+    )
+    return actions
 
 
 def default_selection(actions: Iterable[PlannedAction]) -> set[str]:

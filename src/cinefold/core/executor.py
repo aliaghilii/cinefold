@@ -1,12 +1,12 @@
-"""Apply a plan: move files into their folders and write an undo log.
+"""Apply a plan: move files, set icons, rename folders, and write an undo log.
 
 Safety rules enforced here:
 
-* Only ``READY`` actions are touched; ``REVIEW`` items need explicit approval.
+* Only ``READY`` actions are touched; ``REVIEW``/``SKIP`` items need explicit approval.
 * An existing target folder or file is never overwritten.
-* The log is written before the first move and updated after every file, so a
-  crash still leaves a complete record of what was moved.
-* Icon failures are warnings and never block the move.
+* The log is written before the first change and updated after every item, so a
+  crash still leaves a complete record of what was done.
+* Icon failures are warnings and never block a move.
 """
 
 from __future__ import annotations
@@ -19,13 +19,20 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from cinefold.core.models import MediaKind, PlannedAction, PlanStatus
+from cinefold.core.models import ActionType, MediaKind, PlannedAction, PlanStatus
 from cinefold.core.paths import fs_path, make_dirs, path_exists
 from cinefold.core.runlog import new_log, new_run_id, runs_dir, write_log
 from cinefold.core.settings import Settings
 
 #: Callable that sets the folder icon and returns the files it created.
 IconSetter = Callable[[PlannedAction], list[Path]]
+
+#: Order in which action types run: a rename must precede moves inside it.
+_ACTION_ORDER = {
+    ActionType.RENAME_FOLDER: 0,
+    ActionType.MOVE: 1,
+    ActionType.SET_ICON: 2,
+}
 
 
 @dataclass
@@ -47,7 +54,11 @@ class ApplyResult:
 
     @property
     def moved(self) -> int:
-        return sum(1 for outcome in self.outcomes if outcome.status == "moved")
+        return sum(1 for outcome in self.outcomes if outcome.status in ("moved", "renamed"))
+
+    @property
+    def icons(self) -> int:
+        return sum(1 for outcome in self.outcomes if outcome.status == "iconed")
 
     @property
     def failed(self) -> int:
@@ -83,6 +94,22 @@ def _remove_empty_folder(folder: Path) -> None:
         return
 
 
+def _new_entry(action: PlannedAction, root: Path) -> dict:
+    return {
+        "kind": action.action_type.value,
+        "source": str(action.source),
+        "target": str(action.target),
+        "folder": str(action.folder),
+        "root": str(root),
+        "folder_created": False,
+        "sidecars": [],
+        "icon_files": [],
+        "warnings": [],
+        "status": "failed",
+        "error": "",
+    }
+
+
 def apply_plan(
     actions: list[PlannedAction],
     *,
@@ -91,10 +118,16 @@ def apply_plan(
     log_dir: Path | None = None,
     icon_setter: IconSetter | None = None,
 ) -> ApplyResult:
-    """Move every ``READY`` action into place and return the run summary."""
-    applicable = [action for action in actions if action.status == PlanStatus.READY]
+    """Apply every ``READY`` action and return the run summary."""
+    applicable = [
+        action
+        for action in actions
+        if action.status == PlanStatus.READY
+        and not (action.action_type is ActionType.SET_ICON and icon_setter is None)
+    ]
     if not applicable:
         return ApplyResult(run_id="", log_path=None)
+    applicable.sort(key=lambda action: _ACTION_ORDER.get(action.action_type, 1))
 
     log_folder = Path(log_dir) if log_dir is not None else runs_dir()
     log_folder.mkdir(parents=True, exist_ok=True)
@@ -149,18 +182,67 @@ def _apply_one(
     settings: Settings,
     icon_setter: IconSetter | None,
 ) -> tuple[dict, ActionOutcome]:
-    entry: dict = {
-        "source": str(action.source),
-        "target": str(action.target),
-        "folder": str(action.folder),
-        "root": str(root),
-        "folder_created": False,
-        "sidecars": [],
-        "icon_files": [],
-        "warnings": [],
-        "status": "failed",
-        "error": "",
-    }
+    if action.action_type is ActionType.SET_ICON:
+        return _apply_icon(action, root=root, icon_setter=icon_setter)
+    if action.action_type is ActionType.RENAME_FOLDER:
+        return _apply_rename(action, root=root)
+    return _apply_move(action, root=root, settings=settings, icon_setter=icon_setter)
+
+
+def _apply_icon(
+    action: PlannedAction,
+    *,
+    root: Path,
+    icon_setter: IconSetter | None,
+) -> tuple[dict, ActionOutcome]:
+    entry = _new_entry(action, root)
+    folder = action.folder
+    if not path_exists(folder):
+        entry["error"] = "The folder does not exist; no icon was set."
+        return entry, ActionOutcome(action, "failed", entry["error"])
+    if icon_setter is None:
+        entry["status"] = "skipped"
+        entry["error"] = "Folder icons are turned off."
+        return entry, ActionOutcome(action, "skipped", entry["error"])
+    try:
+        created = icon_setter(action)
+    except Exception as exc:  # noqa: BLE001 - report, never crash the run
+        entry["error"] = f"Folder icon could not be set: {exc}"
+        entry["warnings"].append(entry["error"])
+        return entry, ActionOutcome(action, "failed", entry["error"])
+    entry["icon_files"] = [str(path) for path in created]
+    entry["status"] = "iconed"
+    return entry, ActionOutcome(action, "iconed")
+
+
+def _apply_rename(action: PlannedAction, *, root: Path) -> tuple[dict, ActionOutcome]:
+    entry = _new_entry(action, root)
+    source = action.source
+    target = action.folder
+    if not path_exists(source):
+        entry["error"] = "The folder to rename no longer exists."
+        return entry, ActionOutcome(action, "failed", entry["error"])
+    if path_exists(target):
+        entry["error"] = "A folder with the new name already exists; nothing was renamed."
+        return entry, ActionOutcome(action, "failed", entry["error"])
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(fs_path(source), fs_path(target))
+    except OSError as exc:
+        entry["error"] = f"Could not rename the folder: {_describe_os_error(exc)}"
+        return entry, ActionOutcome(action, "failed", entry["error"])
+    entry["status"] = "renamed"
+    return entry, ActionOutcome(action, "renamed")
+
+
+def _apply_move(
+    action: PlannedAction,
+    *,
+    root: Path,
+    settings: Settings,
+    icon_setter: IconSetter | None,
+) -> tuple[dict, ActionOutcome]:
+    entry = _new_entry(action, root)
     warnings: list[str] = entry["warnings"]
 
     # For episodes, show/season folders may already exist (merge). Create all needed.
@@ -244,9 +326,7 @@ def _apply_one(
         show_match = getattr(action, "show_match", None)
         if show_folder is not None and show_match is not None and show_folder != action.folder:
             try:
-                from cinefold.core.models import PlannedAction as _PA
-
-                fake = _PA(
+                fake = PlannedAction(
                     media=action.media,
                     folder=show_folder,
                     target=show_folder / action.target.name,

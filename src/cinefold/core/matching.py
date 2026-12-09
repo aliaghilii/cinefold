@@ -15,7 +15,7 @@ from typing import Any, Protocol
 from cinefold.core.errors import CineFoldError, TmdbAuthError, TmdbError, TmdbNotFoundError
 from cinefold.core.models import MovieMatch, PlannedAction, PlanStatus, TmdbMovie
 from cinefold.core.naming import render_folder_name
-from cinefold.core.planner import mark_collision
+from cinefold.core.planner import mark_collision, replan_show_group
 from cinefold.core.settings import Settings
 
 #: Reason recorded on a row whose TMDb movie the user picked by hand.
@@ -33,6 +33,9 @@ class MatchCandidate:
 
     movie: TmdbMovie
     director: str | None = None
+    #: TV only: origin countries and season count shown in the picker.
+    countries: tuple[str, ...] = ()
+    seasons: int | None = None
 
 
 class TmdbBrowser(Protocol):
@@ -201,16 +204,37 @@ def search_tv_candidates(
             break
     candidates: list[MatchCandidate] = []
     for show in unique:
+        detail = _tv_detail(tmdb, show)
         # Reuse MatchCandidate.movie slot for the show record; director is None for TV.
         movie = TmdbMovie(
-            tmdb_id=show.tmdb_id,
-            title=getattr(show, "title", ""),
-            original_title=getattr(show, "original_title", None),
-            year=getattr(show, "year", None),
-            poster_path=getattr(show, "poster_path", None),
+            tmdb_id=detail.tmdb_id,
+            title=getattr(detail, "title", ""),
+            original_title=getattr(detail, "original_title", None),
+            year=getattr(detail, "year", None),
+            poster_path=getattr(detail, "poster_path", None),
         )
-        candidates.append(MatchCandidate(movie=movie, director=None))
+        candidates.append(
+            MatchCandidate(
+                movie=movie,
+                director=None,
+                countries=tuple(getattr(detail, "countries", ()) or ()),
+                seasons=getattr(detail, "seasons", None),
+            )
+        )
     return candidates
+
+
+def _tv_detail(tmdb: Any, show: Any) -> Any:
+    """Load the full record so the picker can show country and seasons."""
+    if getattr(show, "countries", None) and getattr(show, "seasons", None) is not None:
+        return show
+    show_id = getattr(show, "tmdb_id", None)
+    if show_id is None:
+        return show
+    try:
+        return tmdb.get_tv(show_id)
+    except Exception:  # noqa: BLE001 - search results are still usable without detail
+        return show
 
 
 def parse_tmdb_tv_input(text: str) -> int | None:
@@ -246,68 +270,21 @@ def lookup_tv_input(tmdb: Any, text: str) -> MatchCandidate:
         year=getattr(show, "year", None),
         poster_path=getattr(show, "poster_path", None),
     )
-    return MatchCandidate(movie=movie, director=None)
+    return MatchCandidate(
+        movie=movie,
+        director=None,
+        countries=tuple(getattr(show, "countries", ()) or ()),
+        seasons=getattr(show, "seasons", None),
+    )
 
 
-def apply_manual_tv_match(
-    action: PlannedAction,
+def apply_show_match_to_group(
+    actions: list[PlannedAction],
     settings: Settings,
+    tmdb: Any,
     show: Any,
-    director: str | None = None,
     *,
-    reason: str = MANUAL_REASON,
-) -> PlannedAction:
-    """Re-plan one episode action around a hand-picked TV show."""
-    from cinefold.core.models import TmdbMovie
-
-    show_title = (
-        getattr(show, "title", None) or getattr(show, "name", None) or action.media.parsed.title
-    )
-    show_year = getattr(show, "year", None)
-    if show_year is None:
-        first_air = getattr(show, "first_air_date", None)
-        if isinstance(first_air, str) and len(first_air) >= 4 and first_air[:4].isdigit():
-            show_year = int(first_air[:4])
-    show_poster = getattr(show, "poster_path", None)
-    show_original = getattr(show, "original_title", None) or getattr(show, "original_name", None)
-    show_tmdb_id = getattr(show, "tmdb_id", None) or getattr(show, "id", None)
-
-    series_template = getattr(settings, "series_folder_template", "{title} ({year})")
-    show_folder_name = render_folder_name(
-        series_template,
-        title=show_title,
-        year=show_year,
-        original_title=show_original,
-        tmdb_id=show_tmdb_id,
-    )
-    season_folder_name = action.folder.name
-    show_folder = action.media.path.parent / show_folder_name
-    season_folder = show_folder / season_folder_name
-
-    movie = TmdbMovie(
-        tmdb_id=show_tmdb_id,
-        title=show_title,
-        original_title=show_original,
-        year=show_year,
-        poster_path=show_poster,
-    )
-    match = MovieMatch(movie=movie, director=director, score=1.0, reason=reason)
-
-    updated = replace(
-        action,
-        folder=season_folder,
-        target=season_folder / action.target.name,
-        folder_name=season_folder_name,
-        status=PlanStatus.READY,
-        reason=reason,
-        match=match,
-        show_match=match,
-        season_poster_path=show_poster,
-        manual=True,
-    )
-    updated.show_folder = show_folder
-    if show_folder_name in ("", "Untitled"):
-        updated.status = PlanStatus.ERROR
-        updated.reason = "The folder name template produced an empty name."
-        return updated
-    return mark_collision(updated)
+    reason: str = "Matched by hand for the whole show group.",
+) -> list[PlannedAction]:
+    """Re-plan every episode of one show group around the picked TMDb show."""
+    return replan_show_group(actions, settings, tmdb, show, reason=reason)

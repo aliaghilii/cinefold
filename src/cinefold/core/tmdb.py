@@ -187,6 +187,13 @@ class TmdbClient:
         if isinstance(first_air, str) and len(first_air) >= 4 and first_air[:4].isdigit():
             year = int(first_air[:4])
         vote = item.get("vote_average")
+        raw_countries = item.get("origin_country") or ()
+        if isinstance(raw_countries, str):
+            raw_countries = (raw_countries,)
+        countries = tuple(
+            str(code).upper() for code in raw_countries if isinstance(code, str) and code
+        )
+        seasons_value = item.get("number_of_seasons")
         return TmdbShow(
             tmdb_id=show_id,
             title=str(title),
@@ -194,6 +201,8 @@ class TmdbClient:
             year=year,
             poster_path=item.get("poster_path") or None,
             vote_average=float(vote) if isinstance(vote, int | float) else None,
+            countries=countries,
+            seasons=int(seasons_value) if isinstance(seasons_value, int) else None,
         )
 
     @staticmethod

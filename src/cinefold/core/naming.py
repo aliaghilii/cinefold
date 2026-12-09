@@ -304,6 +304,21 @@ def _has_explicit_season(stem: str) -> bool:
     )
 
 
+def _normalize_country(value: Any) -> str | None:
+    """Return a two-letter country code from a guessit country value."""
+    if value is None:
+        return None
+    if isinstance(value, list):
+        value = value[0] if value else None
+    if value is None:
+        return None
+    alpha2 = getattr(value, "alpha2", None)
+    if isinstance(alpha2, str) and len(alpha2) == 2:
+        return alpha2.upper()
+    text = str(value).strip().upper()
+    return text if len(text) == 2 and text.isalpha() else None
+
+
 def _normalize_episodes(value: Any) -> tuple[int, ...]:
     if value is None:
         return ()
@@ -356,6 +371,7 @@ def parse_filename(filename: str) -> ParsedName:
         if isinstance(episode_title, list):
             episode_title = episode_title[0] if episode_title else None
         episode_title = _clean_title(episode_title) if isinstance(episode_title, str) else None
+        country = _normalize_country(guess.get("country"))
         explicit = _has_explicit_season(stem)
         absolute = not explicit
         confidence = CONFIDENCE_GUESSIT if explicit else CONFIDENCE_GUESSIT_NO_YEAR
@@ -372,6 +388,7 @@ def parse_filename(filename: str) -> ParsedName:
             episodes=episodes,
             episode_title=episode_title,
             absolute=absolute,
+            country=country,
         )
 
     guessit_title, guessit_year = _parse_with_guessit(stem)

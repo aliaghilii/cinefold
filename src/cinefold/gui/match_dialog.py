@@ -24,6 +24,7 @@ from cinefold.appinfo import APP_DISPLAY_NAME
 from cinefold.core.errors import CineFoldError
 from cinefold.core.matching import MatchCandidate
 from cinefold.core.models import TmdbMovie
+from cinefold.core.shows import country_label
 from cinefold.core.tmdb import poster_url
 from cinefold.gui.text import display_text
 
@@ -63,8 +64,10 @@ class ChangeMatchDialog(ctk.CTkToplevel):
         search: SearchCallback,
         lookup: LookupCallback,
         fetch_poster: Callable[[str], bytes] | None = None,
+        mode: str = "movie",
     ) -> None:
         super().__init__(master)
+        self._mode = "tv" if mode == "tv" else "movie"
         self.title(f"{APP_DISPLAY_NAME}: change match")
         self.geometry("820x660")
         self.minsize(660, 500)
@@ -111,7 +114,12 @@ class ChangeMatchDialog(ctk.CTkToplevel):
         ctk.CTkLabel(body, text="TMDb id", font=self._body).grid(
             row=2, column=0, sticky="w", pady=(10, 0)
         )
-        self.id_entry = ctk.CTkEntry(body, placeholder_text="Movie id or themoviedb.org movie link")
+        placeholder = (
+            "TV id or themoviedb.org tv link"
+            if self._mode == "tv"
+            else "Movie id or themoviedb.org movie link"
+        )
+        self.id_entry = ctk.CTkEntry(body, placeholder_text=placeholder)
         self.id_entry.grid(row=2, column=1, sticky="ew", padx=(8, 8), pady=(10, 0))
         self.id_button = ctk.CTkButton(
             body,
@@ -131,7 +139,11 @@ class ChangeMatchDialog(ctk.CTkToplevel):
         self.results = ctk.CTkScrollableFrame(body, fg_color="#1d1e20")
         self.results.grid(row=5, column=0, columnspan=4, sticky="nsew", pady=(8, 0))
         self.results.grid_columnconfigure(0, weight=1)
-        self._set_status("Search TMDb for the right movie, or paste its id.")
+        self._set_status(
+            "Search TMDb for the right show, or paste its id."
+            if self._mode == "tv"
+            else "Search TMDb for the right movie, or paste its id."
+        )
 
         buttons = ctk.CTkFrame(self, fg_color="transparent")
         buttons.pack(fill="x", padx=18, pady=(0, 14))
@@ -173,7 +185,12 @@ class ChangeMatchDialog(ctk.CTkToplevel):
             return
         title = self.title_entry.get().strip()
         if not title:
-            self._set_status("Enter a movie title to search.", error=True)
+            self._set_status(
+                "Enter a show title to search."
+                if self._mode == "tv"
+                else "Enter a movie title to search.",
+                error=True,
+            )
             self.title_entry.focus_set()
             return
         year, problem = self._read_year()
@@ -231,11 +248,18 @@ class ChangeMatchDialog(ctk.CTkToplevel):
             return
         text = self.id_entry.get().strip()
         if not text:
-            self._set_status("Paste a TMDb movie id or link first.", error=True)
+            self._set_status(
+                "Paste a TMDb TV id or link first."
+                if self._mode == "tv"
+                else "Paste a TMDb movie id or link first.",
+                error=True,
+            )
             self.id_entry.focus_set()
             return
         self._set_loading(True)
-        self._set_status("Loading the movie from TMDb…")
+        self._set_status(
+            "Loading the show from TMDb…" if self._mode == "tv" else "Loading the movie from TMDb…"
+        )
         threading.Thread(target=self._lookup_worker, args=(text,), daemon=True).start()
         self._start_polling()
 
@@ -294,7 +318,8 @@ class ChangeMatchDialog(ctk.CTkToplevel):
                 text_color="#9aa4b2",
             ).pack(padx=12, pady=24)
             return
-        self._set_status(f"{len(results)} TMDb result(s). Pick the right movie.")
+        target = "show" if self._mode == "tv" else "movie"
+        self._set_status(f"{len(results)} TMDb result(s). Pick the right {target}.")
         for candidate, data in results:
             self._add_card(candidate, data)
 
@@ -331,7 +356,15 @@ class ChangeMatchDialog(ctk.CTkToplevel):
         ctk.CTkLabel(info, text=display_text(heading, 70), font=self._bold, anchor="w").pack(
             fill="x"
         )
-        details = [candidate.director or "Director unknown"]
+        if self._mode == "tv":
+            facts: list[str] = []
+            countries = [country_label(code) for code in candidate.countries]
+            facts.extend(code for code in countries if code)
+            if candidate.seasons is not None:
+                facts.append(f"{candidate.seasons} season(s)")
+            details = [" · ".join(facts) if facts else "Origin and seasons unknown"]
+        else:
+            details = [candidate.director or "Director unknown"]
         if movie.original_title and movie.original_title != movie.title:
             details.append(movie.original_title)
         ctk.CTkLabel(

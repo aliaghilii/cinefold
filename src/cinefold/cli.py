@@ -17,11 +17,18 @@ from cinefold.appinfo import APP_DESCRIPTION, APP_NAME, APP_VERSION
 from cinefold.core.errors import CineFoldError, SettingsError, TmdbAuthError
 from cinefold.core.executor import apply_plan
 from cinefold.core.icons import make_icon_setter
-from cinefold.core.matching import apply_manual_match, lookup_movie_input
-from cinefold.core.models import PlannedAction, PlanStatus
-from cinefold.core.planner import plan_folder, summarize
+from cinefold.core.library import ScanResult, scan_library
+from cinefold.core.matching import (
+    apply_manual_match,
+    apply_show_match_to_group,
+    lookup_movie_input,
+    lookup_tv_input,
+)
+from cinefold.core.models import ActionType, PlannedAction, PlanStatus
+from cinefold.core.planner import build_plan, summarize
 from cinefold.core.runlog import runs_dir
 from cinefold.core.settings import Settings, mask_api_key
+from cinefold.core.shows import find_group, group_actions
 from cinefold.core.tmdb import TmdbClient
 from cinefold.core.undo import UndoError, list_runs, undo_last, undo_run
 
@@ -65,25 +72,104 @@ def _require_key(settings: Settings) -> bool:
     return False
 
 
+def _action_type_label(action: PlannedAction) -> str:
+    if action.action_type is ActionType.MOVE:
+        kind = getattr(action.media, "kind", None) or getattr(
+            action.media.parsed, "media_kind", None
+        )
+        return "Episode" if str(kind).lower().endswith("episode") else "Movie"
+    return action.action_type.label
+
+
 def _print_plan(actions: list[PlannedAction]) -> None:
     if not actions:
         print("No video files found in that folder.")
         return
-    print(f"{'STATUS':<{STATUS_WIDTH}} {'FILE':<{FILE_WIDTH}} {'NEW FOLDER':<{FOLDER_WIDTH}} NOTE")
+    print(
+        f"{'STATUS':<{STATUS_WIDTH}} {'TYPE':<14} {'FILE':<{FILE_WIDTH}} "
+        f"{'NEW FOLDER':<{FOLDER_WIDTH}} NOTE"
+    )
     print("-" * LINE_WIDTH)
+    shown_group = ""
     for action in actions:
+        if action.show_label and action.show_label != shown_group:
+            shown_group = action.show_label
+            print(f"  [{shown_group}]")
+        folder_text = action.folder_name or "-"
+        show_folder = getattr(action, "show_folder", None)
+        if show_folder is not None and action.action_type is ActionType.MOVE:
+            folder_text = f"{show_folder.name}/{folder_text}"
         print(
             f"{_fit(action.status.value.upper(), STATUS_WIDTH)} "
+            f"{_fit(_action_type_label(action), 14)} "
             f"{_fit(action.source.name, FILE_WIDTH)} "
-            f"{_fit(action.folder_name or '-', FOLDER_WIDTH)} "
+            f"{_fit(folder_text, FOLDER_WIDTH)} "
             f"{action.reason}"
         )
     counts = summarize(actions)
+    icons = sum(
+        1
+        for action in actions
+        if action.action_type is ActionType.SET_ICON and action.status is PlanStatus.READY
+    )
     print()
     print(
-        f"{counts['ready']} ready, {counts['review']} need review, "
+        f"{counts['ready']} ready ({icons} icon-only), {counts['review']} need review, "
         f"{counts['skip']} skipped, {counts['error']} errors"
     )
+
+
+def _plan_actions(
+    root: Path,
+    settings: Settings,
+    tmdb: TmdbClient,
+    recursive: bool | None,
+) -> tuple[list[PlannedAction], ScanResult]:
+    """Scan *root* with the chosen recursion and build the plan."""
+    report = scan_library(root, recursive=recursive)
+    for warning in report.warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
+    actions = build_plan(report.files, settings, tmdb)
+    return actions, report
+
+
+def _apply_match_show_overrides(
+    actions: list[PlannedAction],
+    specs: list[str] | None,
+    settings: Settings,
+    tmdb: TmdbClient,
+) -> list[PlannedAction]:
+    """Re-plan whole show groups named by ``--match-show GROUP=TMDB_TV_ID``."""
+    if not specs:
+        return actions
+    updated = list(actions)
+    for spec in specs:
+        target, separator, value = spec.rpartition("=")
+        target = target.strip().strip('"')
+        value = value.strip().strip('"')
+        if not separator or not target or not value:
+            raise CineFoldError(f"Bad --match-show value {spec!r}; use GROUP_OR_FILE=TMDB_TV_ID.")
+        groups = group_actions(updated)
+        group = find_group(groups, target)
+        if group is None:
+            labels = ", ".join(group.label for group in groups) or "none"
+            raise CineFoldError(
+                f"--match-show {spec!r}: no show group or file matches {target!r}. "
+                f"Groups in this scan: {labels}."
+            )
+        candidate = lookup_tv_input(tmdb, value)
+        replanned = apply_show_match_to_group(
+            group.actions,
+            settings,
+            tmdb,
+            candidate.movie,
+            reason="Matched by hand with --match-show.",
+        )
+        by_source = {str(action.source): action for action in replanned}
+        for index, action in enumerate(updated):
+            if str(action.source) in by_source:
+                updated[index] = by_source[str(action.source)]
+    return updated
 
 
 def _apply_match_overrides(
@@ -117,17 +203,28 @@ def _apply_match_overrides(
     return updated
 
 
+def _recursive_option(args: argparse.Namespace) -> bool | None:
+    """Return True/False for --recursive/--no-recursive, or None for auto."""
+    if getattr(args, "recursive", False):
+        return True
+    if getattr(args, "no_recursive", False):
+        return False
+    return None
+
+
 def cmd_preview(args: argparse.Namespace) -> int:
     settings = Settings.load()
     if not _require_key(settings):
         return 1
     client = _make_client(settings)
-    actions = plan_folder(Path(args.folder), settings, client)
+    actions, _report = _plan_actions(Path(args.folder), settings, client, _recursive_option(args))
     actions = _apply_match_overrides(actions, args.match, settings, client)
+    actions = _apply_match_show_overrides(actions, args.match_show, settings, client)
     if args.json:
         payload = [action.to_dict() for action in actions]
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
+        print(f"Detected: {_report.mode.label}.")
         _print_plan(actions)
     return 0
 
@@ -140,8 +237,10 @@ def cmd_apply(args: argparse.Namespace) -> int:
         return 1
     root = Path(args.folder)
     client = _make_client(settings)
-    actions = plan_folder(root, settings, client)
+    actions, _report = _plan_actions(root, settings, client, _recursive_option(args))
     actions = _apply_match_overrides(actions, args.match, settings, client)
+    actions = _apply_match_show_overrides(actions, args.match_show, settings, client)
+    print(f"Detected: {_report.mode.label}.")
     if args.include_review:
         for action in actions:
             if action.status == PlanStatus.REVIEW:
@@ -167,7 +266,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
     for outcome in result.outcomes:
         if outcome.status == "failed":
             print(f"  FAILED {outcome.action.source.name}: {outcome.message}")
-    print(f"Moved {result.moved} file(s), {result.failed} failed.")
+    print(f"Moved {result.moved} file(s), set {result.icons} icon(s), {result.failed} failed.")
     print(f"Log: {result.log_path}")
     print(f"Undo with: cinefold undo --run {result.run_id}")
     return 0 if result.failed == 0 else 1
@@ -253,6 +352,22 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="FILE=TMDB_ID",
         help="use a specific TMDb movie for one file (repeatable)",
     )
+    preview.add_argument(
+        "--match-show",
+        action="append",
+        metavar="GROUP_OR_FILE=TMDB_TV_ID",
+        help="use a specific TMDb show for a whole show group (repeatable)",
+    )
+    preview.add_argument(
+        "--recursive",
+        action="store_true",
+        help="include subfolders (default: on for series-looking folders)",
+    )
+    preview.add_argument(
+        "--no-recursive",
+        action="store_true",
+        help="only scan this folder, never its subfolders",
+    )
     preview.set_defaults(func=cmd_preview)
 
     apply = subparsers.add_parser("apply", help="organize files (needs --yes to move)")
@@ -271,6 +386,22 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="FILE=TMDB_ID",
         help="use a specific TMDb movie for one file (repeatable)",
+    )
+    apply.add_argument(
+        "--match-show",
+        action="append",
+        metavar="GROUP_OR_FILE=TMDB_TV_ID",
+        help="use a specific TMDb show for a whole show group (repeatable)",
+    )
+    apply.add_argument(
+        "--recursive",
+        action="store_true",
+        help="include subfolders (default: on for series-looking folders)",
+    )
+    apply.add_argument(
+        "--no-recursive",
+        action="store_true",
+        help="only scan this folder, never its subfolders",
     )
     apply.set_defaults(func=cmd_apply)
 
