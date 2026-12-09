@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-__all__ = ["probe_duration_minutes"]
+__all__ = ["probe_duration_minutes", "probe_quality"]
 
 
 def _minutes(milliseconds: object) -> int | None:
@@ -48,3 +48,61 @@ def probe_duration_minutes(path: Path | str) -> int | None:
             if minutes is not None:
                 return minutes
     return None
+
+
+def _resolution_label(height: object) -> str | None:
+    """Map a pixel height to the resolution label used in quality tags."""
+    try:
+        value = int(float(height))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if value <= 0:
+        return None
+    if value >= 1800:
+        return "2160p"
+    if value >= 900:
+        return "1080p"
+    if value >= 600:
+        return "720p"
+    if value >= 500:
+        return "576p"
+    return "480p"
+
+
+def _codec_label(fmt: object) -> str | None:
+    """Map a MediaInfo format string to the codec spelling of the tag."""
+    text = str(fmt or "").casefold()
+    if "avc" in text or "h.264" in text or "h264" in text:
+        return "x264"
+    if "hevc" in text or "h.265" in text or "h265" in text:
+        return "x265"
+    if "vp9" in text:
+        return "VP9"
+    if "av1" in text:
+        return "AV1"
+    return None
+
+
+def probe_quality(path: Path | str) -> dict[str, str | None]:
+    """Return ``{"resolution": ..., "codec": ...}`` read from *path*.
+
+    Only used when the file name does not already say the resolution or the
+    codec. Any failure (no library, unreadable file) yields empty values and
+    never raises.
+    """
+    result: dict[str, str | None] = {"resolution": None, "codec": None}
+    try:
+        from pymediainfo import MediaInfo
+    except Exception:  # noqa: BLE001 - optional dependency
+        return result
+    try:
+        info = MediaInfo.parse(str(path))
+    except Exception:  # noqa: BLE001 - unreadable file is simply unknown
+        return result
+    for track in getattr(info, "tracks", None) or ():
+        if getattr(track, "track_type", None) != "Video":
+            continue
+        result["resolution"] = _resolution_label(getattr(track, "height", None))
+        result["codec"] = _codec_label(getattr(track, "format", None))
+        break
+    return result

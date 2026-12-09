@@ -165,6 +165,52 @@ def _restore_entry(entry: dict[str, Any], outcomes: list[UndoOutcome]) -> None:
     if status != "moved":
         entry["undone_status"] = "skipped"
         return
+    # Folder-as-unit entries: first undo the renames made inside the folder,
+    # then move the whole folder back, then bring in any moved-in orphans.
+    if entry.get("unit_folder"):
+        for rename in reversed(entry.get("renames") or []):
+            if rename.get("status") != "renamed":
+                continue
+            ren_target = Path(rename["target"])
+            ren_source = Path(rename["source"])
+            if not path_exists(ren_target) or path_exists(ren_source):
+                continue
+            try:
+                from cinefold.core.paths import make_dirs as _make_dirs
+
+                _make_dirs(ren_source.parent)
+                shutil.move(fs_path(ren_target), fs_path(ren_source))
+            except OSError as exc:
+                outcomes.append(UndoOutcome(str(ren_source), "failed", str(exc)))
+        restored = True
+        if folder != source.parent:
+            if not path_exists(folder) or path_exists(source.parent):
+                restored = False
+            else:
+                try:
+                    shutil.move(fs_path(folder), fs_path(source.parent))
+                except OSError as exc:
+                    restored = False
+                    outcomes.append(UndoOutcome(str(source.parent), "failed", str(exc)))
+        entry["undone_status"] = "restored" if restored else "skipped"
+        outcomes.append(UndoOutcome(str(source), "restored" if restored else "skipped"))
+        for sidecar in reversed(entry.get("sidecars") or []):
+            if sidecar.get("status") != "moved":
+                continue
+            sidecar_source = Path(sidecar["source"])
+            sidecar_target = Path(sidecar["target"])
+            if not path_exists(sidecar_target) or path_exists(sidecar_source):
+                continue
+            try:
+                from cinefold.core.paths import make_dirs as _make_dirs
+
+                _make_dirs(sidecar_source.parent)
+                shutil.move(fs_path(sidecar_target), fs_path(sidecar_source))
+            except OSError as exc:
+                outcomes.append(UndoOutcome(str(sidecar_source), "failed", str(exc)))
+        for icon_file in entry.get("icon_files") or []:
+            _remove_file(Path(icon_file))
+        return
     if not path_exists(target):
         entry["undone_status"] = "skipped"
         outcomes.append(

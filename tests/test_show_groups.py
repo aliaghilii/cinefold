@@ -104,8 +104,9 @@ def test_country_hint_splits_a_flat_folder(tmp_path: Path, order: tuple[str, str
     assert uk.show_match.movie.tmdb_id == UK_ID
     assert us.show_match.movie.tmdb_id == US_ID
     # Each group lands in its own show folder, regardless of file order.
-    assert uk.folder == tmp_path / "The Office (2001)" / "Season 01"
-    assert us.folder == tmp_path / "The Office (2005)" / "Season 01"
+    # Phase C (C4): loose episodes are separated under the TV Shows root.
+    assert uk.folder == tmp_path / "TV Shows" / "The Office (2001)" / "Season 01"
+    assert us.folder == tmp_path / "TV Shows" / "The Office (2005)" / "Season 01"
 
 
 def test_same_title_without_hints_is_ambiguous_and_reviewed(tmp_path: Path) -> None:

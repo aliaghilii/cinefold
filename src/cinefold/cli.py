@@ -230,10 +230,32 @@ def _add_option_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--no-quality-tag", action="store_true", help="do not add a [1080p]-style tag"
     )
+    parser.add_argument(
+        "--no-separate",
+        action="store_true",
+        help="do not route loose items under Movies/ and TV Shows/",
+    )
+    parser.add_argument(
+        "--reorganize-existing",
+        action="store_true",
+        help="also move items that already look organized (off by default)",
+    )
+    parser.add_argument(
+        "--file-template",
+        metavar="TEMPLATE",
+        help='movie file name template, for example "{title} ({year}) [{quality}]{ext}"',
+    )
+    parser.add_argument("--movies-folder", metavar="NAME", help="movie bucket folder name")
+    parser.add_argument("--tv-folder", metavar="NAME", help="TV bucket folder name")
+    parser.add_argument(
+        "--separate-root",
+        metavar="FOLDER",
+        help="root under which Movies/ and TV Shows/ are created",
+    )
 
 
 def _apply_option_flags(settings: Settings, args: argparse.Namespace) -> Settings:
-    """Apply ``--only``/``--no-*`` to the settings' action switches."""
+    """Apply ``--only``/``--no-*`` and the Phase C overrides to the settings."""
     options = settings.actions
     only = getattr(args, "only", None)
     if only:
@@ -243,10 +265,21 @@ def _apply_option_flags(settings: Settings, args: argparse.Namespace) -> Setting
         ("no_icon", "icons"),
         ("no_subtitles", "subtitles"),
         ("no_quality_tag", "quality_tag"),
+        ("no_separate", "separate_library"),
     ):
         if getattr(args, flag, False):
             options = options.with_switch(switch, False)
+    if getattr(args, "reorganize_existing", False):
+        options = options.with_switch("reorganize_existing", True)
     settings.actions = options
+    if getattr(args, "file_template", None):
+        settings.file_template = args.file_template
+    if getattr(args, "movies_folder", None):
+        settings.movies_folder_name = args.movies_folder
+    if getattr(args, "tv_folder", None):
+        settings.tv_folder_name = args.tv_folder
+    if getattr(args, "separate_root", None):
+        settings.separate_root = args.separate_root
     return settings
 
 
@@ -369,6 +402,11 @@ def cmd_config(args: argparse.Namespace) -> int:
         print(f"Actions preset:  {settings.actions.preset().label}")
         print(f"TMDb language:   {settings.language}")
         print(f"Strictness:      {settings.matching_strictness}")
+        print(f"Movie file:      {settings.file_template}")
+        print(f"Episode file:    {settings.episode_file_template}")
+        print(f"Movies folder:   {settings.movies_folder_name}")
+        print(f"TV folder:       {settings.tv_folder_name}")
+        print(f"Separate root:   {settings.separate_root or '(scanned folder)'}")
         return 0
     if args.config_command == "set-key":
         key = getpass.getpass("TMDb API key (input hidden): ").strip()

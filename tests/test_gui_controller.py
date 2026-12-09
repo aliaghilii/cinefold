@@ -90,7 +90,9 @@ def test_only_ready_rows_are_selected_by_default(tmp_path: Path, settings: Setti
     folder.mkdir()
     write_media(folder, FRENZY)
     write_media(folder, BODY)
-    (folder / "Alfred Hitchcock- Frenzy 1972").mkdir()
+    (folder / "Movies" / "Alfred Hitchcock- Frenzy 1972").mkdir(
+        parents=True
+    )  # Phase C (C4) separated root
     actions = scan_plan(folder, settings, frenzy_tmdb())
 
     selected = default_selection(actions)
@@ -120,7 +122,9 @@ def test_skip_and_error_rows_cannot_be_selected(tmp_path: Path, settings: Settin
     write_media(folder, FRENZY)
     error_action = scan_plan(folder, settings, FakeTmdb())[0]
 
-    (folder / "Alfred Hitchcock- Frenzy 1972").mkdir()
+    (folder / "Movies" / "Alfred Hitchcock- Frenzy 1972").mkdir(
+        parents=True
+    )  # Phase C (C4) separated root
     skip_action = scan_plan(folder, settings, frenzy_tmdb())[0]
 
     assert can_select(error_action) is False
@@ -168,7 +172,9 @@ def test_selected_counts_separates_reviewed_rows(tmp_path: Path, settings: Setti
     folder.mkdir()
     write_media(folder, FRENZY)
     write_media(folder, BODY)
-    (folder / "Alfred Hitchcock- Frenzy 1972").mkdir()
+    (folder / "Movies" / "Alfred Hitchcock- Frenzy 1972").mkdir(
+        parents=True
+    )  # Phase C (C4) separated root
     actions = scan_plan(folder, settings, frenzy_tmdb())
     selected = {action_key(action) for action in actions if can_select(action)}
 
@@ -180,7 +186,9 @@ def test_apply_selected_moves_only_chosen_rows(tmp_path: Path, settings: Setting
     folder.mkdir()
     write_media(folder, FRENZY)
     write_media(folder, BODY)
-    (folder / "Alfred Hitchcock- Frenzy 1972").mkdir()
+    (folder / "Movies" / "Alfred Hitchcock- Frenzy 1972").mkdir(
+        parents=True
+    )  # Phase C (C4) separated root
     actions = scan_plan(folder, settings, frenzy_tmdb())
     chosen = [action_key(action) for action in actions if action.source.name == BODY]
     log_dir = tmp_path / "runs"
@@ -197,7 +205,10 @@ def test_apply_selected_moves_only_chosen_rows(tmp_path: Path, settings: Setting
     assert result.moved == 1
     assert (folder / FRENZY).exists()
     assert not (folder / BODY).exists()
-    assert (folder / "A Director- The Body 2012" / BODY).exists()
+    # Phase C (C3/C4): separated under Movies/ and renamed canonically.
+    assert (
+        folder / "Movies" / "A Director- The Body 2012" / "The Body (2012) [720p BluRay YIFY].mkv"
+    ).exists()
     assert len(list(log_dir.glob("*.json"))) == 1
 
 

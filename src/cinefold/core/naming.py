@@ -460,27 +460,237 @@ _QUALITY_PATTERN = re.compile(
     r"(?<![\w])(2160p|1080[pi]|720p|576p|480p|4k|uhd)(?![\w])", re.IGNORECASE
 )
 
+#: guessit source names mapped to the spelling used in the quality tag.
+_SOURCE_LABELS = {
+    "bluray": "BluRay",
+    "blu-ray": "BluRay",
+    "brrip": "BluRay",
+    "bdrip": "BluRay",
+    "web": "WEB",
+    "web-dl": "WEB-DL",
+    "webdl": "WEB-DL",
+    "webrip": "WEBRip",
+    "hdtv": "HDTV",
+    "hdrip": "HDRip",
+    "dvd": "DVD",
+    "dvdrip": "DVDRip",
+    "hdcam": "HDCAM",
+    "hd cam": "HDCAM",
+    "cam": "CAM",
+}
 
-def detect_quality_tag(filename: str) -> str | None:
-    """Return a normalised resolution tag from *filename*, or ``None``.
+#: guessit video codec names mapped to the spelling used in the tag.
+_CODEC_LABELS = {
+    "h.264": "x264",
+    "h264": "x264",
+    "avc": "x264",
+    "x264": "x264",
+    "h.265": "x265",
+    "h265": "x265",
+    "hevc": "x265",
+    "x265": "x265",
+    "vp9": "VP9",
+    "av1": "AV1",
+    "xvid": "XviD",
+    "divx": "DivX",
+}
 
-    Only resolution tokens are used; a release group or codec is never turned
-    into a tag, so the file name stays predictable.
-    """
-    stem = os.path.basename(os.fspath(filename))
-    match = _QUALITY_PATTERN.search(stem)
-    if match is None:
+
+def _guessit_first(guess: Any, key: str) -> Any:
+    value = guess.get(key) if isinstance(guess, dict) else None
+    if isinstance(value, list):
+        value = value[0] if value else None
+    return value
+
+
+def _clean_tag_token(value: Any, mapping: dict[str, str] | None = None) -> str | None:
+    text = str(value or "").strip()
+    if not text:
         return None
-    return _QUALITY_LABELS.get(match.group(1).casefold())
+    if mapping is not None:
+        mapped = mapping.get(text.casefold())
+        if mapped:
+            return mapped
+    cleaned = re.sub(r"[^\w.+-]", "", text).strip(".+-")
+    return cleaned or None
+
+
+def build_quality_tag(
+    *,
+    resolution: str | None = None,
+    source: str | None = None,
+    codec: str | None = None,
+    group: str | None = None,
+) -> str | None:
+    """Join the quality parts that exist, e.g. ``720p BluRay x264-YIFY``.
+
+    Missing parts collapse away entirely, so a file that only knows its
+    resolution yields ``1080p`` and a file with nothing yields ``None``.
+    """
+    parts: list[str] = []
+    resolution_clean = _clean_tag_token(resolution)
+    if resolution_clean:
+        parts.append(_QUALITY_LABELS.get(resolution_clean.casefold(), resolution_clean))
+    source_clean = _clean_tag_token(source, _SOURCE_LABELS)
+    if source_clean:
+        parts.append(source_clean)
+    codec_clean = _clean_tag_token(codec, _CODEC_LABELS)
+    group_clean = _clean_tag_token(group)
+    if codec_clean and group_clean:
+        parts.append(f"{codec_clean}-{group_clean}")
+    elif codec_clean:
+        parts.append(codec_clean)
+    elif group_clean:
+        parts.append(group_clean)
+    return " ".join(parts) or None
+
+
+def detect_quality_tag(filename: str, media_path: Any = None) -> str | None:
+    """Return the quality tag (``720p BluRay x264-YIFY``) for *filename*.
+
+    guessit supplies resolution, source, codec and release group. When the
+    name has neither resolution nor codec, MediaInfo is asked for those two
+    facts (``media_path``); a missing probe simply leaves the tag shorter.
+    A name that already carries the tag (``Frenzy (1972) [720p ...]``) parses
+    back to the same tag, which is what keeps a second run idempotent.
+    """
+    name = os.path.basename(os.fspath(filename))
+    stem = name.rsplit(".", 1)[0] if "." in name else name
+    resolution: str | None = None
+    source: str | None = None
+    codec: str | None = None
+    group: str | None = None
+    try:
+        guess = guessit(stem)
+    except Exception:  # noqa: BLE001 - guessit must never break a scan
+        guess = {}
+    if isinstance(guess, dict):
+        resolution = _clean_tag_token(_guessit_first(guess, "screen_size"))
+        source = _clean_tag_token(_guessit_first(guess, "source"), _SOURCE_LABELS)
+        codec = _clean_tag_token(_guessit_first(guess, "video_codec"), _CODEC_LABELS)
+        group = _clean_tag_token(_guessit_first(guess, "release_group"))
+        if group:
+            # guessit sometimes swallows the next token (``YIFY.Sermovie``).
+            group = group.split(".")[0] or None
+    if source == "WEB" and re.search(r"WEB[-_. ]?DL", stem, re.IGNORECASE):
+        source = "WEB-DL"
+    if resolution is None:
+        match = _QUALITY_PATTERN.search(stem)
+        if match is not None:
+            resolution = _QUALITY_LABELS.get(match.group(1).casefold())
+    if media_path is not None and (resolution is None or codec is None):
+        from cinefold.core.media_probe import probe_quality
+
+        probed = probe_quality(media_path) or {}
+        resolution = resolution or probed.get("resolution")
+        codec = codec or probed.get("codec")
+    return build_quality_tag(resolution=resolution, source=source, codec=codec, group=group)
+
+
+def render_movie_filename(
+    title: str,
+    year: int | None,
+    ext: str,
+    *,
+    quality_tag: str | None = None,
+    template: str | None = None,
+) -> str:
+    """Return ``Frenzy (1972) [720p BluRay x264-YIFY].mkv`` (parts collapse)."""
+    stem = f"{title} ({year})" if year is not None else str(title or "")
+    if template:
+        stem = render_named_stem(
+            template,
+            title=title,
+            year=year,
+            ext=ext,
+            quality=quality_tag,
+            season=None,
+            episode=None,
+            episode_title=None,
+            show=title,
+        )
+        suffix = ext if str(ext).startswith(".") else f".{ext}"
+        # A template that already contains ``{ext}`` rendered the extension;
+        # appending it again would duplicate it (``.mkv.mkv``).
+        if "{ext}" in template:
+            cleaned = sanitize_folder_name(stem)
+            if cleaned.casefold().endswith(suffix.casefold()):
+                return cleaned
+            return f"{cleaned}{suffix}"
+        return f"{sanitize_folder_name(stem)}{suffix}"
+    if quality_tag:
+        stem = f"{stem} [{quality_tag}]"
+    suffix = ext if str(ext).startswith(".") else f".{ext}"
+    return f"{sanitize_folder_name(stem)}{suffix}"
+
+
+def render_named_stem(
+    template: str,
+    *,
+    title: str,
+    year: int | None,
+    ext: str,
+    quality: str | None,
+    season: int | None,
+    episode: int | tuple[int, ...] | list[int] | None,
+    episode_title: str | None,
+    show: str | None = None,
+    episode_titles: list[str | None] | None = None,
+) -> str:
+    """Render a file-name template, collapsing tokens whose value is missing.
+
+    ``{quality}`` disappears together with its brackets when the tag is empty,
+    ``{year}`` with its parentheses, and ``{episode_title}`` with its dash.
+    """
+    if isinstance(episode, (list, tuple)):
+        episode_text = ""
+        if episode:
+            episode_text = f"E{int(episode[0]):02d}" + "".join(
+                f"-E{int(e):02d}" for e in episode[1:]
+            )
+    elif episode is None:
+        episode_text = ""
+    else:
+        episode_text = f"E{int(episode):02d}"
+    if episode_title is None and episode_titles:
+        joined = " & ".join(t for t in episode_titles if t)
+        episode_title = joined or None
+    values = {
+        "title": title or "",
+        "year": "" if year is None else str(year),
+        "quality": quality or "",
+        "ext": ext if str(ext).startswith(".") else f".{ext}",
+        "season": "" if season is None else f"{int(season):02d}",
+        "ss": "" if season is None else f"{int(season):02d}",
+        # ``{episode}`` is the bare number so ``S{season}E{episode}`` renders
+        # ``S01E01``; ``{ee}`` is the same number; ``{ep}`` carries the ``E``.
+        "episode": episode_text[1:].replace("-E", "-") if episode_text else "",
+        "ee": episode_text[1:].replace("-E", "-") if episode_text else "",
+        "ep": episode_text,
+        "episode_title": episode_title or "",
+        "show": show or title or "",
+        "director": "",
+    }
+    rendered = (template or "").format_map(values)
+    for empty_pair in (r"\(\s*\)", r"\[\s*\]", r"\{\s*\}"):
+        rendered = re.sub(empty_pair, " ", rendered)
+    rendered = re.sub(r"\s*[-–—]\s*[-–—]\s*", " - ", rendered)
+    rendered = re.sub(r"\s*-\s*$", "", rendered)
+    rendered = re.sub(r"^\s*-\s*", "", rendered)
+    rendered = _WHITESPACE.sub(" ", rendered).strip().rstrip(" .")
+    # A collapsed ``[{quality}]`` / ``({year})`` leaves a dangling space before
+    # the rendered extension (``Pilot .mkv``); drop spaces before dots.
+    rendered = re.sub(r"\s+\.", ".", rendered)
+    return rendered
 
 
 def add_quality_tag(filename: str, tag: str | None) -> str:
-    """Return *filename* with ``[tag]`` inserted before its extension."""
+    """Return *filename* with ``[tag]`` before its extension (idempotent)."""
     if not tag:
         return filename
     path = os.fspath(filename)
     marker = f" [{tag}]"
-    if marker in path:
+    if marker in path or f"[{tag}]" in path:
         return path
     stem, dot, suffix = path.rpartition(".")
     if not dot or not stem:

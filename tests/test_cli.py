@@ -200,7 +200,13 @@ def test_match_option_uses_the_given_tmdb_id(
 
     assert cli.main(["apply", str(movies), "--yes", "--match", f"{FRENZY}=7"]) == 0
 
-    assert (movies / "Alfred Hitchcock- Frenzy Special Edition 1975" / FRENZY).exists()
+    # Phase C (C3/C4): separated under Movies/ with the canonical file name.
+    assert (
+        movies
+        / "Movies"
+        / "Alfred Hitchcock- Frenzy Special Edition 1975"
+        / "Frenzy Special Edition (1975) [720p BluRay x264-YIFY].mkv"
+    ).exists()
     capsys.readouterr()
 
 

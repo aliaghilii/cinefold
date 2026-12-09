@@ -38,16 +38,26 @@ from cinefold.core.naming import (
     detect_quality_tag,
     render_episode_filename,
     render_folder_name,
+    render_movie_filename,
+    render_named_stem,
     render_season_folder_name,
+    sanitize_folder_name,
 )
 from cinefold.core.options import ActionOptions
-from cinefold.core.paths import find_sidecars, path_exists
+from cinefold.core.paths import SUBTITLE_EXTENSIONS, find_sidecars, path_exists
 from cinefold.core.settings import Settings, normalize_strictness
 from cinefold.core.shows import (
     AMBIGUITY_MARGIN,
     identity_for_media,
     normalize_country,
     resolve_show,
+)
+from cinefold.core.subtitles import (
+    folder_as_unit,
+    match_subtitles,
+    parse_subtitle_name,
+    subtitle_files_in,
+    target_name_for,
 )
 
 #: Minimum score for a TMDb match to be applied without review under Cautious.
@@ -520,6 +530,325 @@ def _sidecars(media: MediaFile, options: ActionOptions) -> list[Path]:
     return find_sidecars(media.path)
 
 
+#: How far above the library root the scan still counts loose subtitles.
+_SCAN_DIRS_ABOVE_ROOT = 2
+
+
+def _all_video_paths(files: list[MediaFile]) -> list[Path]:
+    return [media.path for media in files]
+
+
+def _subtitle_scan_roots(files: list[MediaFile]) -> list[Path]:
+    roots: list[Path] = []
+    for media in files:
+        current = media.path.parent
+        root = media.library_root or media.path.parent
+        depth = 0
+        seen: set[Path] = set()
+        while current != current.parent and depth <= _SCAN_DIRS_ABOVE_ROOT and current not in seen:
+            seen.add(current)
+            if current not in roots:
+                roots.append(current)
+            if current == root:
+                break
+            current = current.parent
+            depth += 1
+    return roots
+
+
+def _collect_subtitles(files: list[MediaFile]) -> list[Path]:
+    collected: list[Path] = []
+    seen: set[Path] = set()
+    for root in _subtitle_scan_roots(files):
+        for path in subtitle_files_in(root, recursive=True):
+            key = str(path)
+            if key not in seen:
+                seen.add(key)
+                collected.append(path)
+    return collected
+
+
+def _batch_subtitle_map(
+    files: list[MediaFile],
+) -> tuple[dict[Path, list[Path]], dict[Path, list[str]], list[Path]]:
+    """Pair subtitles with videos for the whole batch (Phase C, C2).
+
+    Returns ``(video -> matched subtitles in pairing order, video -> warnings,
+    orphan subtitles)``. Same-folder same-stem sidecars (the classic case)
+    are always included, even when the batch pairing would prefer another
+    video, because :func:`find_sidecars` already proved that link.
+    """
+    videos = _all_video_paths(files)
+    subtitles = _collect_subtitles(files)
+    outcome = match_subtitles(videos, subtitles)
+    by_video: dict[Path, list[Path]] = {video: [] for video in videos}
+    warnings: dict[Path, list[str]] = {video: [] for video in videos}
+    for match in outcome.matches:
+        by_video.setdefault(match.video, []).append(match.subtitle)
+        if not match.strong:
+            warnings.setdefault(match.video, []).append(
+                f"Subtitle {match.subtitle.name} matched {match.video.name} weakly "
+                f"({match.reason}); check the pairing before applying."
+            )
+    for warning in outcome.warnings:
+        for video, subs in by_video.items():
+            if any(warning.startswith(f"Subtitle {sub.name}") for sub in subs):
+                if warning not in warnings[video]:
+                    warnings[video].append(warning)
+                break
+    for media in files:
+        if media.path not in by_video:
+            continue
+        for sidecar in find_sidecars(media.path):
+            if sidecar not in by_video[media.path]:
+                by_video[media.path].append(sidecar)
+    claimed = {sub for subs in by_video.values() for sub in subs}
+    orphans = [sub for sub in outcome.orphans if sub not in claimed]
+    return by_video, warnings, orphans
+
+
+def _name_for_video(
+    media: MediaFile,
+    settings: Settings,
+    options: ActionOptions,
+    *,
+    movie_title: str | None = None,
+    movie_year: int | None = None,
+) -> str:
+    """Return the canonical file name for *media* (Phase C, C3)."""
+    if not options.rename:
+        return media.path.name
+    quality = detect_quality_tag(media.path.name, media.path) if options.quality_tag else None
+    template = getattr(settings, "file_template", "") or "{title} ({year}) [{quality}]{ext}"
+    return render_movie_filename(
+        movie_title or media.parsed.title,
+        movie_year if movie_year is not None else media.parsed.year,
+        media.path.suffix,
+        quality_tag=quality,
+        template=template,
+    )
+
+
+def _sidecar_names_for(
+    action: PlannedAction,
+    sidecars: list[Path],
+    options: ActionOptions,
+) -> list[str]:
+    """Return final names for *sidecars*, inheriting the video target stem."""
+    if not sidecars:
+        return []
+    taken: set[str] = set()
+    existing = list(getattr(action, "unit_extras", []) or [])
+    for extra in existing:
+        if extra.suffix.lower() in SUBTITLE_EXTENSIONS:
+            taken.add(extra.name.casefold())
+    names: list[str] = []
+    for sidecar in sidecars:
+        if options.rename:
+            names.append(target_name_for(parse_subtitle_name(sidecar), action.target, taken))
+        else:
+            names.append(sidecar.name)
+            taken.add(sidecar.name.casefold())
+    return names
+
+
+def _is_path_inside(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def _under(path: Path, root: Path) -> bool:
+    return _is_path_inside(path, root)
+
+
+def _attach_unit(
+    action: PlannedAction,
+    settings: Settings,
+    options: ActionOptions,
+) -> None:
+    """Attach folder-as-unit info and batch sidecars to *action* (C1/C2)."""
+    media = action.media
+    root = media.library_root or media.path.parent
+    # Organized libraries (already in canonical folders) are not units: the
+    # classic episode/movie flows handle them, and C4 guards reorganizes.
+    # ``show_folder`` is set by the scanner for *any* single-video folder,
+    # so it only blocks the unit when it is an actually organized series
+    # layout: a season folder present, or the parent chain contains a
+    # ``Season NN`` / ``TV Shows`` segment.
+    if media.season_folder is not None:
+        return
+    parent_parts = {part.casefold() for part in media.path.parent.parts}
+    if any(part == "season" or part.startswith("season ") for part in parent_parts):
+        return
+    if "tv shows" in parent_parts:
+        return
+    try:
+        unit, extras = folder_as_unit(media.path, root)
+    except Exception:  # noqa: BLE001 - discovery must never break planning
+        unit, extras = None, []
+    if unit is None:
+        return
+    if action.folder == unit:
+        # Already in its canonical folder: nothing to move as a unit.
+        return
+    action.unit_folder = unit
+    action.unit_extras = [extra for extra in extras if extra != media.path]
+    # Only subtitles the batch matcher already paired travel with the unit.
+    # A random subtitle sitting in the folder that matches nothing is an
+    # extra (it still travels inside the folder), but it is not renamed
+    # as a sidecar of this video.
+    paired = set(action.sidecars)
+    action.sidecars = [
+        extra
+        for extra in action.unit_extras
+        if extra.suffix.lower() in SUBTITLE_EXTENSIONS and extra in paired
+    ] + [s for s in action.sidecars if not _under(s, unit)]
+    action.sidecar_target_names = _sidecar_names_for(action, action.sidecars, options)
+
+
+def _separate_root_for(settings: Settings, root: Path) -> Path:
+    custom = str(getattr(settings, "separate_root", "") or "").strip()
+    return Path(custom) if custom else root
+
+
+def _is_organized_media(media: MediaFile) -> bool:
+    """Return True when *media* already sits in a canonical library layout.
+
+    A season folder always counts, as does a show folder that is part of a
+    series layout. ``show_folder`` alone does not prove organization: the
+    scanner sets it for any folder holding a single video (a download
+    folder), which Phase C treats as loose. A ``Movies``/``TV Shows``
+    ancestor only counts when it is not the scan root itself: a folder
+    literally named ``movies`` that the user browsed as the root is a
+    loose pile, not an organized library (Phase C, C4).
+    """
+    if media.season_folder is not None:
+        return True
+    if media.show_folder is not None and _series_layout_ancestor(media):
+        return True
+    root = media.library_root or media.path.parent
+    # An ancestor only counts when it is *strictly below* the scan root:
+    # a folder literally named ``movies`` that the user browsed as the
+    # root is a loose pile; a ``Movies`` folder *inside* the root is a
+    # canonical bucket.
+    current = media.path.parent
+    while current != current.parent:
+        if current == root:
+            return False
+        if current.name.casefold() in {"movies", "tv shows"}:
+            return True
+        if current == root.parent:
+            break
+        current = current.parent
+    return False
+
+
+def _series_layout_ancestor(media: MediaFile) -> bool:
+    """True when the parent chain shows a series layout (``Season NN`` /
+    ``TV Shows`` segment), as opposed to a lone download folder."""
+    parts = {part.casefold() for part in media.path.parent.parts}
+    return "tv shows" in parts or any(
+        part == "season" or part.startswith("season ") for part in parts
+    )
+
+
+def _apply_separation(
+    action: PlannedAction,
+    settings: Settings,
+    options: ActionOptions,
+) -> None:
+    """Route loose items under Movies/TV Shows when the switch is on (C4)."""
+    if not options.move or not options.separate_library:
+        return
+    media = action.media
+    is_episode = (
+        getattr(media, "kind", None) is MediaKind.EPISODE
+        or getattr(media.parsed, "media_kind", None) is MediaKind.EPISODE
+    )
+    separate_root = _separate_root_for(settings, media.library_root or media.path.parent)
+    bucket_name = (
+        getattr(settings, "tv_folder_name", "TV Shows")
+        if is_episode
+        else getattr(settings, "movies_folder_name", "Movies")
+    )
+    organized = _is_organized_media(media)
+    if organized and not options.reorganize_existing:
+        action.reorganize = False
+        # Already organized and reorganize is off (C4): never move it, even
+        # if the freshly planned target differs (idempotent libraries).
+        # Folder-rename approvals (wrong show name) keep their READY status:
+        # they are explicit user choices, applied only when ticked, and do
+        # not move the episode out of its organized layout.
+        if action.status is PlanStatus.READY:
+            try:
+                same_place = action.folder.resolve() == media.path.parent.resolve()
+            except OSError:
+                same_place = False
+            # Movies: an organized movie is never moved without the opt-in,
+            # even when separation would only add the Movies/ bucket, when
+            # the planned folder is the canonical name without the bucket,
+            # or when it is already exactly where it belongs.
+            # Episodes: in-place renames inside an organized season layout
+            # stay READY (Phase B folder-rename approvals); only a complete
+            # no-op is left alone.
+            is_noop_episode = is_episode and same_place and action.target.name == media.path.name
+            is_organized_movie = not is_episode and (
+                same_place
+                or action.folder.parent == (media.library_root or media.path.parent)
+                or action.folder.name == media.path.parent.name
+            )
+            if is_organized_movie or is_noop_episode:
+                action.status = PlanStatus.SKIP
+                action.reason = (
+                    "Already organized; turn on 'Reorganize existing library' to move it."
+                )
+        return
+    if organized and options.reorganize_existing:
+        action.reorganize = True
+    if is_episode:
+        show_folder = action.show_folder
+        if show_folder is not None:
+            name = show_folder.name
+            if _under(show_folder, separate_root):
+                return
+            new_show = separate_root / sanitize_folder_name(bucket_name) / name
+            prefix = show_folder
+            chunks = []
+            current = action.folder
+            while current != current.parent and current.parent != prefix.parent:
+                chunks.append(current.name)
+                current = current.parent
+            relative = Path(*reversed(chunks)) if chunks else Path(action.folder.name)
+            new_folder = (
+                new_show / relative.parent
+                if relative.parent != Path(".")
+                else new_show / relative.name
+            )
+            if new_folder == action.folder:
+                return
+            action.folder = new_folder
+            action.target = new_folder / action.target.name
+            action.show_folder = new_show
+            return
+    # Movie (or episode without a show folder): place under the bucket.
+    root = media.library_root or media.path.parent
+    folder_name = action.folder_name or action.folder.name
+    if _under(action.folder, separate_root / sanitize_folder_name(bucket_name)):
+        return
+    if action.folder.parent == root or action.folder == root:
+        new_folder = separate_root / sanitize_folder_name(bucket_name) / folder_name
+        action.folder = new_folder
+        action.target = new_folder / action.target.name
+        if action.unit_folder is not None and _under(action.folder, new_folder):
+            pass
+        return
+    action.folder = separate_root / sanitize_folder_name(bucket_name) / folder_name
+    action.target = action.folder / action.target.name
+
+
 def plan_file(media: MediaFile, settings: Settings, tmdb: TmdbLookup) -> PlannedAction:
     """Build the planned action for a single file."""
     parsed = media.parsed
@@ -598,11 +927,22 @@ def plan_file(media: MediaFile, settings: Settings, tmdb: TmdbLookup) -> Planned
         original_title=movie.original_title,
         tmdb_id=movie.tmdb_id,
     )
-    folder = root / folder_name
+    separate = options.separate_library
+    movies_bucket = sanitize_folder_name(
+        str(getattr(settings, "movies_folder_name", "Movies") or "Movies")
+    )
+    if separate and not _is_organized_media(media):
+        base_root = _separate_root_for(settings, root)
+        folder = base_root / movies_bucket / folder_name
+    else:
+        folder = root / folder_name
+    target_name = _name_for_video(
+        media, settings, options, movie_title=movie.title, movie_year=movie.year
+    )
     action = PlannedAction(
         media=media,
         folder=folder,
-        target=folder / media.path.name,
+        target=folder / target_name,
         folder_name=folder_name,
         status=PlanStatus.READY,
         match=match,
@@ -611,6 +951,16 @@ def plan_file(media: MediaFile, settings: Settings, tmdb: TmdbLookup) -> Planned
         tier=resolution.tier,
         warnings=list(resolution.warnings or []),
     )
+    _attach_unit(action, settings, options)
+    if separate and _is_organized_media(media):
+        if options.reorganize_existing:
+            action.reorganize = True
+            _apply_separation(action, settings, options)
+        else:
+            # Already organized and reorganize is off (C4): idempotent.
+            action.reorganize = False
+            action.status = PlanStatus.SKIP
+            action.reason = "Already organized; turn on 'Reorganize existing library' to move it."
 
     if folder_name in ("", "Untitled"):
         action.status = PlanStatus.ERROR
@@ -647,16 +997,43 @@ def mark_collision(action: PlannedAction) -> PlannedAction:
             return action
     except OSError:
         pass
+    # Folder-as-unit: an existing canonical folder holding *this* unit's
+    # video (different quality file) is expected; only exact target clashes
+    # block. Two files of the same movie with different quality tags share
+    # one folder (C3) but never the same name.
+    if getattr(action, "unit_folder", None) is not None:
+        try:
+            unit_is_target = action.unit_folder.resolve() == action.folder.resolve()
+        except OSError:
+            unit_is_target = False
+        if unit_is_target:
+            return action
+        if path_exists(action.target):
+            action.status = PlanStatus.SKIP
+            action.reason = "A file with that name already exists in the target folder."
+        return action
     if not is_episode and path_exists(action.folder):
+        # Multi-quality coexistence (C3): an existing canonical folder for
+        # the same movie is fine when this file's name does not clash inside
+        # it and the file already lives in that folder. A foreign folder
+        # created by hand is never merged into (conservative, pre-C rule).
+        try:
+            already = action.folder.resolve() == action.source.parent.resolve()
+        except OSError:
+            already = False
+        if already and not path_exists(action.target):
+            return action
         action.status = PlanStatus.SKIP
         action.reason = "The target folder already exists; it was left untouched."
     elif path_exists(action.target):
         action.status = PlanStatus.SKIP
         action.reason = "A file with that name already exists in the target folder."
     else:
-        for sidecar in action.sidecars:
-            sidecar_target = action.folder / sidecar.name
-            if path_exists(sidecar_target):
+        names = list(getattr(action, "sidecar_target_names", []) or [])
+        for index, sidecar in enumerate(action.sidecars):
+            planned = names[index] if index < len(names) else sidecar.name
+            sidecar_target = action.folder / planned
+            if path_exists(sidecar_target) and sidecar_target.resolve() != sidecar.resolve():
                 action.status = PlanStatus.SKIP
                 action.reason = "A subtitle with that name already exists in the target folder."
                 break
@@ -691,6 +1068,8 @@ def _show_folder_for(
 
     existing = media.show_folder
     if existing is not None and _same_folder_title(existing.name, show_title):
+        # Organized shows stay put unless the user opted into reorganizing
+        # them under the TV Shows root (C4); handled by _apply_separation.
         return existing
     root = media.library_root or media.path.parent
     folder_name = render_folder_name(
@@ -700,6 +1079,13 @@ def _show_folder_for(
         original_title=show_original,
         tmdb_id=show_tmdb_id,
     )
+    options = _options(settings)
+    if options.move and options.separate_library and not _is_organized_media(media):
+        base = _separate_root_for(settings, root)
+        bucket = sanitize_folder_name(
+            str(getattr(settings, "tv_folder_name", "TV Shows") or "TV Shows")
+        )
+        return base / bucket / folder_name
     return root / folder_name
 
 
@@ -849,16 +1235,47 @@ def build_episode_action(
         parsed.episodes,
         episode_titles[0] if len(episode_titles) == 1 else None,
         media.path.suffix,
-        rename=rename,
-        original_name=media.path.name,
-        episode_titles=episode_titles,
+        episode_titles=[] if len(episode_titles) == 1 and not episode_titles[0] else episode_titles,
     )
     if not rename:
         new_name = media.path.name
     elif options.quality_tag:
-        quality = detect_quality_tag(media.path.name)
+        quality = detect_quality_tag(media.path.name, media.path) or detect_quality_tag(
+            media.path.name
+        )
         if quality:
             new_name = add_quality_tag(new_name, quality)
+    # Phase C template rendering (C3): ``{show} - S{season}E{episode} - ...``
+    if rename and getattr(settings, "episode_file_template", ""):
+        _ep_title = episode_titles[0] if len(episode_titles) == 1 else None
+        if _ep_title is None and episode_titles:
+            _ep_title = " & ".join(t for t in episode_titles if t) or None
+        _quality = detect_quality_tag(media.path.name, media.path) if options.quality_tag else None
+        _tpl = settings.episode_file_template
+        # The template's ``{episode}`` expects a bare number or list; the
+        # renderers add the ``E`` prefix themselves.
+        rendered = render_named_stem(
+            _tpl,
+            title=show_title,
+            year=show_year,
+            ext=media.path.suffix,
+            quality=_quality,
+            season=season_number,
+            episode=list(parsed.episodes),
+            episode_title=_ep_title,
+            show=show_title,
+            episode_titles=episode_titles,
+        )
+        if rendered:
+            suffix = media.path.suffix
+            if "{ext}" in _tpl:
+                new_name = (
+                    sanitize_folder_name(rendered)
+                    if rendered.casefold().endswith(suffix.casefold())
+                    else f"{sanitize_folder_name(rendered)}{suffix}"
+                )
+            else:
+                new_name = f"{sanitize_folder_name(rendered)}{suffix}"
 
     identity = identity_for_media(media)
     if not identity.title:
@@ -883,6 +1300,8 @@ def build_episode_action(
         warnings=list(warnings or []),
     )
     action.show_folder = show_folder
+    _apply_separation(action, settings, options)
+    _attach_unit(action, settings, options)
 
     if manual:
         action.tier = MatchTier.HIGH
@@ -1260,6 +1679,20 @@ def build_plan(
     ``on_progress`` and ``cancelled`` let a GUI report progress and stop early
     without touching any file; planning itself is read-only.
     """
+    # Phase C: pair subtitles with videos for the whole batch *before*
+    # per-file planning, so an orphan subtitle next to (or in a sibling
+    # folder of) its video travels with it, and unmatched subtitles are
+    # reported instead of silently guessed.
+    options = _options(settings)
+    subtitle_map: dict[Path, list[Path]] = {}
+    subtitle_warnings: dict[Path, list[str]] = {}
+    orphan_subtitles: list[Path] = []
+    if options.subtitles and files:
+        try:
+            subtitle_map, subtitle_warnings, orphan_subtitles = _batch_subtitle_map(files)
+        except Exception:  # noqa: BLE001 - pairing must never break planning
+            subtitle_map, subtitle_warnings, orphan_subtitles = {}, {}, []
+
     actions: list[PlannedAction] = []
     total = len(files)
     for index, media in enumerate(files):
@@ -1269,28 +1702,63 @@ def build_plan(
         if on_progress is not None:
             on_progress(index + 1, total, media.path.name)
 
-    seen: dict[str, PlannedAction] = {}
+    # Attach batch subtitle pairings, warn on weak (MEDIUM) matches, record
+    # unmatched subtitles, and compute final subtitle target names.
+    claimed: set[Path] = set()
+    for action in actions:
+        if action.action_type is not ActionType.MOVE:
+            continue
+        batch_sidecars = subtitle_map.get(action.source, [])
+        if batch_sidecars:
+            # Only subtitles the batch matcher actually paired (or the
+            # classic same-folder find_sidecars link) travel. Unmatched
+            # subtitles are reported, never silently attached.
+            merged = list(batch_sidecars)
+            action.sidecars = merged
+            for warning in subtitle_warnings.get(action.source, []):
+                if warning not in action.warnings:
+                    action.warnings.append(warning)
+            if subtitle_warnings.get(action.source) and action.tier is MatchTier.HIGH:
+                action.tier = MatchTier.MEDIUM
+                if action.status is PlanStatus.READY:
+                    action.reason = "; ".join(action.warnings)
+        if orphan_subtitles:
+            action.unmatched_subtitles = list(orphan_subtitles)
+        claimed.update(action.sidecars)
+        _attach_unit(action, settings, options)
+        if action.sidecars and not action.sidecar_target_names or action.sidecars:
+            action.sidecar_target_names = _sidecar_names_for(action, action.sidecars, options)
+        _ = claimed
+
+    # Multi-quality coexistence (C3): two files of the same movie may share
+    # one folder when their canonical names differ; only an exact target
+    # clash (same name, or a second unit folder for the same target) skips.
+    seen_targets: dict[str, PlannedAction] = {}
+    seen_units: dict[str, PlannedAction] = {}
     for action in actions:
         if action.status not in (PlanStatus.READY, PlanStatus.REVIEW):
             continue
         if action.action_type is not ActionType.MOVE:
             continue
-        is_episode = (
-            getattr(action.media, "kind", None) == MediaKind.EPISODE
-            or getattr(action.media.parsed, "media_kind", None) == MediaKind.EPISODE
-        )
-        if is_episode:
-            # Episodes legitimately share a season folder.
-            continue
-        key = str(action.folder).casefold()
-        if key in seen:
+        target_key = str(action.target).casefold()
+        if target_key in seen_targets:
             action.status = PlanStatus.SKIP
             action.reason = (
-                "Another file in this batch would create the same folder "
-                f"({seen[key].source.name})."
+                "Another file in this batch would use the same target name "
+                f"({seen_targets[target_key].source.name})."
             )
-        else:
-            seen[key] = action
+            continue
+        seen_targets[target_key] = action
+        if getattr(action, "unit_folder", None) is not None:
+            unit_key = str(action.unit_folder).casefold()
+            if unit_key in seen_units:
+                action.status = PlanStatus.SKIP
+                action.reason = (
+                    "Another file in this batch uses the same folder "
+                    f"({seen_units[unit_key].source.name})."
+                )
+                continue
+            seen_units[unit_key] = action
 
     renames = plan_folder_renames(actions, settings)
     icons = plan_folder_icons(actions, settings)

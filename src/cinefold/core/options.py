@@ -2,8 +2,9 @@
 
 Every switch defaults to on. The switches are persisted with the rest of the
 settings and are read by the planner, so a disabled kind of action is simply
-not planned. ``separate_library`` is stored now and will be honoured by the
-library-mode phase; nothing reads it yet.
+not planned. ``separate_library`` routes loose items under Movies/TV Shows
+roots; ``reorganize_existing`` additionally allows moving already organized
+items, and defaults to off.
 """
 
 from __future__ import annotations
@@ -26,7 +27,8 @@ SWITCH_LABELS: dict[str, str] = {
     "icons": "Set folder icons",
     "subtitles": "Move/rename subtitles with their video",
     "quality_tag": "Add quality tag to file names",
-    "separate_library": "Separate Movies and TV Shows (planned, not active yet)",
+    "separate_library": "Separate Movies and TV Shows",
+    "reorganize_existing": "Reorganize existing (move already organized items)",
 }
 
 #: The switch keys, in display order.
@@ -76,6 +78,7 @@ class ActionOptions:
     subtitles: bool = True
     quality_tag: bool = True
     separate_library: bool = True
+    reorganize_existing: bool = False
 
     def to_dict(self) -> dict[str, bool]:
         """Return the switches as a plain JSON-ready mapping."""
@@ -105,6 +108,7 @@ class ActionOptions:
                 subtitles=False,
                 quality_tag=False,
                 separate_library=False,
+                reorganize_existing=False,
             )
         if normalized == OptionsPreset.RENAME_ONLY.value:
             return cls(
@@ -114,6 +118,7 @@ class ActionOptions:
                 subtitles=True,
                 quality_tag=True,
                 separate_library=False,
+                reorganize_existing=False,
             )
         if normalized == OptionsPreset.MOVE_ONLY.value:
             return cls(
@@ -123,6 +128,7 @@ class ActionOptions:
                 subtitles=True,
                 quality_tag=False,
                 separate_library=False,
+                reorganize_existing=False,
             )
         return cls()
 

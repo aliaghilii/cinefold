@@ -12,8 +12,8 @@ Release tags, group names, and random suffixes make a movie collection hard to b
 
 ```text
 Frenzy.1972.720p.BRrip.x264.YIFY.Sermovie.mkv
-  -> Alfred Hitchcock- Frenzy 1972/
-       Frenzy.1972.720p.BRrip.x264.YIFY.Sermovie.mkv
+  -> Movies/Alfred Hitchcock- Frenzy 1972/
+       Frenzy (1972) [720p BluRay x264-YIFY].mkv
 ```
 
 It is a small Windows desktop app with a GUI and a CLI. It previews every change before touching a file, never overwrites anything, and can undo the last run.
@@ -61,11 +61,14 @@ CineFold does the repetitive part while keeping you in control:
 
 - **Messy name parsing.** Handles release tags, group names, years, and multi-word titles. `guessit` is combined with a fallback parser for names it truncates.
 - **TMDb metadata.** Uses the localized title, original title, year, director, TMDb id, and poster.
-- **Clean folders.** Creates a folder from a template and moves the video into it. Movie files keep their original names.
+- **Clean folders and file names.** Creates a folder from a template, moves the video in, and renames it to `{title} ({year}) [{quality}]{ext}` (episodes: `{show} - S{season}E{episode} - {episode_title} [{quality}]{ext}`). Missing template tokens collapse with their separators, the quality tag can be switched off, and two qualities of one movie coexist in one folder.
+- **Folders as units.** A download folder holding one video moves as a whole: subtitles, `Subs/` contents, `.nfo`, posters and unknown extras travel together, nothing is deleted, and Undo restores the folder name, the file names, and the locations.
+- **Subtitle pairing and language names.** Subtitles are paired by shared stem, title+year, `SxxEyy`, or a `Subs/` subfolder (`.srt .ass .ssa .sub .idx .vtt`; `.sub` stays with `.idx`). Language tags are normalized to ISO codes (`farsi → fa`, `eng → en`, …) with `.forced`/`.hi` flags kept, orphans without a strong match stay put and are reported, and several same-language subtitles get numeric suffixes instead of overwriting.
+- **Separate Movies and TV Shows.** Loose items are routed under configurable `Movies/` and `TV Shows/` buckets (optionally under a different root); already organized items are never moved unless **Reorganize existing** is on.
 - **Series libraries.** Scans nested libraries (`Show/Season 1/episode.mkv`), reads the show title and season from the folder names, groups episodes per show, and creates `Show (year)/Season 01` folders.
 - **Show groups.** Files are grouped by the show they belong to. A group header in the GUI shows the episode count, and **Change match** re-plans every episode of that show at once.
 - **Icon-only cleanup.** A library that is already organized gets no moves: CineFold only offers to set the missing show and season folder icons.
-- **Subtitle sidecars.** Moves subtitles that share the video's base name (`.srt`, `.ass`, `.sub`, `.vtt`) into the same folder.
+- **Subtitle sidecars.** Moves paired subtitles (including orphans matched by title+year or `SxxEyy`) into the video's folder with normalized language suffixes; unmatched subtitles stay where they are and are listed in the plan.
 - **Poster folder icons.** Writes `folder.ico` and `desktop.ini` (both `IconResource` and `IconFile`) so Explorer shows the poster, verifies the attributes Windows actually kept, and leaves existing icons untouched.
 - **Action switches.** Each kind of change (move, rename, icons, subtitles, quality tag) can be switched off in Settings or with `--only`/`--no-*`; a switched-off action is never planned.
 - **Preview first.** The GUI and `cinefold preview` are read-only.
@@ -278,11 +281,12 @@ cinefold undo
 | Set folder icons | Plans `Set icon` rows and the poster icon set after a move. |
 | Move/rename subtitles with their video | Moves and renames matching subtitles. When off, subtitle files are ignored. |
 | Add quality tag to file names | Appends the resolution found in the original name, for example `Lost - S01E01 - Pilot [1080p].mkv`. |
-| Separate Movies and TV Shows | Stored for the upcoming library mode; it does not change planning yet. |
+| Separate Movies and TV Shows | Routes loose movies under `Movies/` and loose episodes under `TV Shows/` (names and root configurable in Settings). |
+| Reorganize existing | Also allows moving items that already look organized. Off by default; organized items are otherwise left alone. |
 
 A switched-off action is **not planned**: it does not appear in the preview, so it cannot be applied by accident. The presets are **Everything (recommended)**, **Only icons**, **Only rename**, and **Only move**; changing a single switch shows **Custom**. The preview table and the apply confirmation follow the switches, and the confirmation counts moves, icons, and folder renames separately.
 
-The same switches exist on the command line: `--only icons|rename|move`, `--no-rename`, `--no-icon`, `--no-subtitles`, and `--no-quality-tag`. They apply to that run only; the GUI switches are saved with the other settings.
+The same switches exist on the command line: `--only icons|rename|move`, `--no-rename`, `--no-icon`, `--no-subtitles`, `--no-quality-tag`, `--no-separate`, and `--reorganize-existing`, plus one-run overrides `--file-template`, `--movies-folder`, `--tv-folder`, and `--separate-root`. They apply to that run only; the GUI switches are saved with the other settings.
 
 ### The Frenzy example
 
@@ -292,13 +296,13 @@ Given this file in `D:\Movies`:
 Frenzy.1972.720p.BRrip.x264.YIFY.Sermovie.mkv
 ```
 
-with the default template, CineFold creates:
+with the default templates, CineFold creates:
 
 ```text
-D:\Movies\Alfred Hitchcock- Frenzy 1972\Frenzy.1972.720p.BRrip.x264.YIFY.Sermovie.mkv
+D:\Movies\Movies\Alfred Hitchcock- Frenzy 1972\Frenzy (1972) [720p BluRay x264-YIFY].mkv
 ```
 
-The video keeps its release name. Only the folder is cleaned up. A matching `Frenzy.1972.720p.BRrip.x264.YIFY.Sermovie.srt` would move with it.
+The quality tag is guessed from the original name (resolution, source, codec, group), falling back to MediaInfo for resolution/codec when the name has none. A matching `Frenzy.1972.720p.farsi.srt` becomes `Frenzy (1972) [720p BluRay x264-YIFY].fa.srt` next to it. Turn the **Rename** or **Add quality tag** switch off to keep the original name.
 
 ## TV series libraries
 
@@ -541,7 +545,7 @@ A flat movie folder is scanned without recursion, so only files directly inside 
 
 ### Does CineFold rename video files?
 
-Movies keep their original file name; only the folder is generated. Episodes are renamed to `Show - S01E01 - Episode title.mkv` so a season folder sorts correctly. Subtitles are always moved with their original names.
+Yes, when the **Rename** switch is on (the default): movies become `Title (Year) [Quality].ext`, episodes become `Show - S01E01 - Episode title [Quality].ext`, and subtitles inherit the video's final name plus a normalized language suffix (`.fa.srt`, `.fa.forced.srt`). Turn **Rename** off to keep every original name.
 
 ### Does it work offline?
 
@@ -549,7 +553,7 @@ Previously fetched TMDb responses are cached for 30 days. New lookups and poster
 
 ### Does it support TV series or subtitle downloads?
 
-TV series are supported: nested show and season folders, episode names, show grouping, season posters, and show-level manual matches. Subtitle downloads still are not; CineFold only moves subtitle files that already sit next to the video. See [Roadmap](#roadmap).
+TV series are supported: nested show and season folders, episode names, season posters, show-level manual matches, and separation under `TV Shows/`. Subtitle downloads are not supported; CineFold pairs subtitle files that already sit near the video (same folder or a `Subs/` subfolder) and renames them with the video.
 
 ## Limitations
 
@@ -558,10 +562,9 @@ TV series are supported: nested show and season folders, episode names, show gro
 - **One root folder per run.** Each run scans one browsed folder, at most 4 levels deep and 2000 video files.
 - **Icons are all-or-nothing per folder.** A show or season folder that already has `desktop.ini` or an `.ico` is left untouched, even if its poster changed.
 - **Icons depend on the filesystem.** Hidden/system attributes and custom folder icons are reliable on NTFS; exFAT, FAT32, and network shares may ignore them. CineFold warns instead of pretending it worked.
-- **Movie names are not changed.** Only the folder name is generated from TMDb for movies; episode files are renamed when the Rename switch is on.
 - **Manual matches are not saved.** A hand-picked movie or show applies to the current scan only; there is no persistent override list yet.
-- **Subtitles are only moved.** They are not downloaded, translated, renamed, or synchronized.
-- **No subtitle matching beyond the base name.** A subtitle must have the same base name as the video.
+- **Subtitles are paired and renamed, never edited.** Contents and encoding are untouched; downloads and translation are not supported.
+- **Weak subtitle matches need review.** A subtitle paired only by title (no year/stem/`SxxEyy` agreement) is marked with a warning; subtitles with no plausible video stay where they are.
 - **TMDb only.** There is no IMDb, TVDB, or local metadata provider.
 - **No offline mode for new lookups.** The cache helps repeat scans only.
 - **Folder names are capped at 120 characters.** Windows path limits can still affect other programs.
@@ -575,7 +578,7 @@ These are planned, not available in 0.3.0-dev:
 
 - **Absolute and anime numbering.** Map absolute episode numbers onto TMDb seasons automatically.
 - **Saved manual matches.** Keep show and movie overrides between scans.
-- **Subtitle improvements.** Download or select subtitles and rename them to match the video automatically.
+- **Subtitle downloads.** Fetch subtitles from subtitle providers (not implemented; pairing and renaming of existing files is available).
 
 No release dates are promised. The [issue tracker](https://github.com/aliaghilii/cinefold/issues) is the place to discuss priorities.
 

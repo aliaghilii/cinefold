@@ -154,8 +154,10 @@ def test_apply_manual_match_updates_the_folder_name_and_icon_poster(
     assert updated.status is PlanStatus.READY
     assert updated.manual is True
     assert updated.folder_name == "Alfred Hitchcock- Frenzy 1972"
-    assert updated.folder == folder / updated.folder_name
-    assert updated.target == updated.folder / FRENZY
+    # Phase C (C4): loose items are separated under the Movies root.
+    assert updated.folder == folder / "Movies" / updated.folder_name
+    # Phase C (C3): manual re-planning renders the canonical file name too.
+    assert updated.target == updated.folder / "Frenzy (1972) [720p BluRay x264-YIFY].mkv"
     assert updated.reason == MANUAL_REASON
     assert updated.match is not None
     assert updated.match.movie == chosen
@@ -200,7 +202,13 @@ def test_manual_match_from_an_error_row_can_be_applied(tmp_path: Path, settings:
 
     assert result.moved == 1
     assert not (folder / FRENZY).exists()
-    assert (folder / "Alfred Hitchcock- Frenzy 1972" / FRENZY).exists()
+    # Phase C (C3/C4): under Movies/ with the canonical file name.
+    assert (
+        folder
+        / "Movies"
+        / "Alfred Hitchcock- Frenzy 1972"
+        / "Frenzy (1972) [720p BluRay x264-YIFY].mkv"
+    ).exists()
 
 
 def test_manual_match_is_skipped_when_the_folder_already_exists(
@@ -209,7 +217,8 @@ def test_manual_match_is_skipped_when_the_folder_already_exists(
     folder = tmp_path / "movies"
     folder.mkdir()
     action = _review_action(folder, settings)
-    (folder / "Alfred Hitchcock- Frenzy 1972").mkdir()
+    # Phase C (C4): the separated target folder is the one that collides.
+    (folder / "Movies" / "Alfred Hitchcock- Frenzy 1972").mkdir(parents=True)
 
     updated = apply_manual_match(
         action, settings, make_movie(42, "Frenzy", 1972), "Alfred Hitchcock"
