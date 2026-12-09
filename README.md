@@ -34,6 +34,7 @@ It is a small Windows desktop app with a GUI and a CLI. It previews every change
 - [Install](#install)
 - [Get a free TMDb API key](#get-a-free-tmdb-api-key)
 - [Quick start](#quick-start)
+- [TV series libraries](#tv-series-libraries)
 - [How matching and review work](#how-matching-and-review-work)
 - [Folder templates](#folder-templates)
 - [Safety and Undo](#safety-and-undo)
@@ -59,7 +60,10 @@ CineFold does the repetitive part while keeping you in control:
 
 - **Messy name parsing.** Handles release tags, group names, years, and multi-word titles. `guessit` is combined with a fallback parser for names it truncates.
 - **TMDb metadata.** Uses the localized title, original title, year, director, TMDb id, and poster.
-- **Clean folders.** Creates a folder from a template and moves the video into it. Video files keep their original names.
+- **Clean folders.** Creates a folder from a template and moves the video into it. Movie files keep their original names.
+- **Series libraries.** Scans nested libraries (`Show/Season 1/episode.mkv`), reads the show title and season from the folder names, groups episodes per show, and creates `Show (year)/Season 01` folders.
+- **Show groups.** Files are grouped by the show they belong to. A group header in the GUI shows the episode count, and **Change match** re-plans every episode of that show at once.
+- **Icon-only cleanup.** A library that is already organized gets no moves: CineFold only offers to set the missing show and season folder icons.
 - **Subtitle sidecars.** Moves subtitles that share the video's base name (`.srt`, `.ass`, `.sub`, `.vtt`) into the same folder.
 - **Poster folder icons.** Writes `folder.ico` and `desktop.ini` so Explorer shows the poster. Existing icons are left untouched.
 - **Preview first.** The GUI and `cinefold preview` are read-only.
@@ -74,7 +78,7 @@ CineFold does the repetitive part while keeping you in control:
 
 ## Install
 
-> Prebuilt Windows builds are published on the [Releases](https://github.com/aliaghilii/cinefold/releases) page. CineFold is at `0.1.0` alpha. If the Releases page has no build yet, use [Run from source](#run-from-source).
+> Prebuilt Windows builds are published on the [Releases](https://github.com/aliaghilii/cinefold/releases) page. CineFold is at `0.2.0` alpha. If the Releases page has no build yet, use [Run from source](#run-from-source).
 
 Requirements: **Windows 10 or later** and a free TMDb API key.
 
@@ -180,13 +184,14 @@ cinefold-gui
 Or launch **CineFold** from the Start menu.
 
 1. Open **Settings**, paste your TMDb API key, and click **Save**.
-2. Choose the folder with your loose movie files, for example `D:\Movies`.
-3. Click **Scan**. Nothing is moved; CineFold only reads the folder and queries TMDb.
-4. Review the table. **READY** rows are selected. **REVIEW** rows are not selected.
-5. Double-click a row to see the parsed title, TMDb match, score, and target folder. If the movie is wrong, select the row and click **Change match…**.
-6. Tick a **REVIEW** row (or a row you changed by hand) only when the match is correct. Ticking it approves that row for this run.
-7. Click **Apply selected** and confirm.
-8. If the result is wrong, click **Undo last run**.
+2. Choose the root folder, for example `D:\Movies` or a library such as `D:\Series`. The label next to **Include subfolders** shows the detected layout: a library with several shows, a single show, a single season, or a flat folder.
+3. Leave **Include subfolders** on for a series library; it is switched on automatically for series-looking folders and off for a flat movie folder.
+4. Click **Scan**. Nothing is moved; CineFold only reads the folder and queries TMDb.
+5. Review the table. **READY** rows are selected. **REVIEW** rows are not selected. Episodes appear under a show header with their episode count.
+6. Double-click a row to see the parsed title, TMDb match, score, and target folder. If the match is wrong, select the row, or a show header, and click **Change match…**.
+7. Tick a **REVIEW** row (or a row you changed by hand) only when the match is correct. Ticking it approves that row for this run.
+8. Click **Apply selected** and confirm. Tick the icon-only rows to set the show and season folder posters of a library that is already organized.
+9. If the result is wrong, click **Undo last run**.
 
 ### CLI
 
@@ -204,6 +209,15 @@ cinefold apply "D:\Movies" --yes --include-review
 
 # Override the match for one file with a TMDb movie id
 cinefold apply "D:\Movies" --yes --match "Frenzy.1972.720p.BRrip.x264.YIFY.Sermovie.mkv=573"
+
+# Organize a nested series library (recursion is on by default for it)
+cinefold preview "D:\Series"
+
+# Pick one TMDb show for a whole group of episodes
+cinefold apply "D:\Series" --yes --match-show "The Office=2996"
+
+# Only look at the chosen folder, never its subfolders
+cinefold preview "D:\Series" --no-recursive
 
 # Skip folder icons
 cinefold apply "D:\Movies" --yes --no-icon
@@ -223,6 +237,9 @@ cinefold undo
 | `cinefold apply "D:\Movies" --yes --include-review` | Also applies `REVIEW` rows. |
 | `cinefold apply "D:\Movies" --match "FILE=TMDB_ID"` | Uses that TMDb movie for one file; repeatable. Works with `preview` too. |
 | `cinefold apply "D:\Movies" --yes --no-icon` | Applies without setting folder icons. |
+| `cinefold preview "D:\Series"` | Scans a series library, including its season folders. |
+| `cinefold preview "D:\Series" --no-recursive` | Reads only the chosen folder. |
+| `cinefold apply "D:\Series" --match-show "GROUP=TMDB_TV_ID"` | Re-plans every episode of one show group; repeatable and works with `preview`. |
 | `cinefold undo` | Undoes the newest run that has not been undone. |
 | `cinefold undo --list` | Lists recorded runs. |
 | `cinefold undo --run 20261206-101500` | Undoes a specific run. |
@@ -247,6 +264,30 @@ D:\Movies\Alfred Hitchcock- Frenzy 1972\Frenzy.1972.720p.BRrip.x264.YIFY.Sermovi
 
 The video keeps its release name. Only the folder is cleaned up. A matching `Frenzy.1972.720p.BRrip.x264.YIFY.Sermovie.srt` would move with it.
 
+## TV series libraries
+
+A series library is not flat: one folder holds the shows, each show folder holds its seasons, and the episodes inside often carry no title at all. CineFold detects which folder you browsed and fills the missing information from the folder names.
+
+| Detected layout | Example you browse | Subfolders |
+| --- | --- | --- |
+| A library with several shows | `D:\Series\Lost (2004)\Season 1\01.mkv` | On |
+| A single show folder | `D:\Series\Lost (2004)` | On |
+| A single season folder | `D:\Series\Lost (2004)\Season 1` | On; the parent is treated as the show |
+| A flat folder of loose files | `D:\Movies\Frenzy.1972.mkv` | Off, unless you tick **Include subfolders** |
+
+How a series scan works:
+
+- **Folder-aware names.** `Lost/Season 1/01.mkv`, `Lost/S1/Lost.1x01.mkv`, and `Lost/Series 1/...` all become season 1 episodes of *Lost*. `Specials`, Persian `فصل ۱`, `فصل اول`, and `ویژه` are understood as season folders too.
+- **One show per group.** Episodes are grouped by title plus the year and country hints in the file and folder names. `The.Office.UK.S01E01.mkv` and `The.Office.US.S01E01.mkv` stay in separate groups, and so do `The Office (2001)` and `The Office (2005)`.
+- **Hints resolve the show.** A group whose name says UK, GB, US, or a year is matched to the TMDb show from that country or year. When two TMDb shows are still equally plausible, the rows become `REVIEW` and the candidates (title, year, countries, season count) are listed in the row details.
+- **Group-wide manual match.** Select a show header (or any episode in it) and click **Change match…**: the picker searches TMDb TV shows with poster, first-air year, origin country, and season count, and also accepts a pasted TMDb TV id or link. The chosen show re-plans every episode of that group: folder name, season folders, episode titles, and icons.
+- **Predictable output.** The show folder uses `{title} ({year})`, season folders use `Season 01`, and episodes are renamed to `Show - S01E01 - Episode title.mkv`. Existing show and season folders keep their names, so a well-organized library produces no moves.
+- **Already organized libraries.** When nothing needs to move, CineFold still offers icon-only rows for the show folder and each season folder that has no icon yet (a season without its own poster falls back to the show poster). Folders that already contain `desktop.ini` or an `.ico` are skipped with a note and never overwritten.
+- **Folder renames are suggestions.** If a show folder is named differently from the canonical TMDb name, CineFold proposes a rename as a `REVIEW` row. It is never pre-selected, and the moves still target the existing folder, so applying without the rename stays safe.
+- **Scan limits.** The scan goes at most 4 levels below the browsed folder and stops after 2000 video files, with a visible warning, so a wrong root cannot run for minutes.
+
+On the command line, `--recursive` and `--no-recursive` override the automatic choice, and `--match-show "GROUP_OR_FILE=TMDB_TV_ID"` applies a hand-picked show to a whole group; both are repeatable.
+
 ## How matching and review work
 
 CineFold parses the file name, searches TMDb, scores the candidates, and then decides whether the result is safe to apply.
@@ -263,7 +304,11 @@ A match becomes `REVIEW` when:
 - the parsed file name has low confidence;
 - two TMDb candidates are almost equally plausible;
 - the best match scores below the acceptance threshold;
-- the template uses `{director}` but TMDb has no director for that movie.
+- the template uses `{director}` but TMDb has no director for that movie;
+- a show group's country and year hints cannot separate two TMDb shows (the candidates are listed in the row details);
+- an episode number does not exist in TMDb for that season.
+
+A show folder rename is always `REVIEW`, even when the TMDb match is certain.
 
 CLI `--include-review` approves every `REVIEW` row in that run. In the GUI, only the rows you tick are approved, which is the safer choice for a mixed folder.
 
@@ -275,7 +320,9 @@ Select a row (any `READY`, `REVIEW`, or `ERROR` row) and click **Change match…
 
 Picking a result re-plans that row: the folder name is rendered from your template again and the poster of the chosen movie is used for the folder icon. The row is marked as matched by hand and stays unchecked, so you still decide whether to apply it. A chosen movie that would collide with an existing folder is shown as `SKIP`.
 
-Manual choices are kept for the current scan only. A new scan starts from the automatic match again. On the command line, the same override is available as `--match "FILE=TMDB_ID"`.
+For a series, select a show header or an episode row: the same dialog opens in TV mode with the show's title, year, origin country, and season count on each result. Picking a show re-plans the whole group, and the rows stay unchecked until you tick them.
+
+Manual choices are kept for the current scan only. A new scan starts from the automatic match again. On the command line, the same overrides are available as `--match "FILE=TMDB_ID"` and `--match-show "GROUP_OR_FILE=TMDB_TV_ID"`.
 
 ## Folder templates
 
@@ -313,7 +360,7 @@ With `cinefold config set-language fa-IR`, `{title}` uses the Persian title when
 
 ### Apply is explicit
 
-The CLI moves files only with `--yes`. The GUI asks for confirmation and shows how many files will move, including any `REVIEW` rows you ticked.
+The CLI moves files only with `--yes`. The GUI asks for confirmation and shows how many files will move, how many folder icons will be set, and how many folders will be renamed, including any `REVIEW` rows you ticked.
 
 ### Nothing is overwritten
 
@@ -334,7 +381,8 @@ The log records the source and target of every file, subtitle moves, icon files 
 `cinefold undo` (or **Undo last run** in the GUI):
 
 - moves every video and subtitle recorded as moved back to its original path;
-- deletes only the `folder.ico` and `desktop.ini` files recorded for that run;
+- deletes only the `folder.ico` and `desktop.ini` files recorded for that run (icons created on already-organized show and season folders included);
+- moves a renamed show folder back to its old name when the old path is still free;
 - removes a folder only if that run created it and it is now empty;
 - skips a file if the target is missing or the original path is occupied again;
 - marks the log as undone; the next `cinefold undo` moves on to the previous run, and `undo --run <id>` refuses an already-undone run.
@@ -343,7 +391,7 @@ Undo is not a backup. Files you add or move after the run can prevent a clean re
 
 ### Folder icons
 
-CineFold writes `folder.ico` and `desktop.ini` in the new movie folder and marks the folder read-only, which is how Windows applies a custom folder icon. The attribute does not make the movie files read-only. If a folder already has an icon or a `desktop.ini`, CineFold leaves it untouched. An icon failure is a warning and does not block the video move.
+CineFold writes `folder.ico` and `desktop.ini` in the new movie folder and marks the folder read-only, which is how Windows applies a custom folder icon. The attribute does not make the video files read-only. Series libraries also get a poster on each existing show folder and each season folder (the season poster when TMDb has one, otherwise the show poster); those are separate **Set icon** rows that can be applied on their own. If a folder already has an icon or a `desktop.ini`, CineFold leaves it untouched. An icon failure is a warning and does not block the video move.
 
 ## FAQ
 
@@ -401,11 +449,11 @@ A file is also skipped when another file in the same batch would create the same
 
 ### No video files were found
 
-The scan is not recursive: it looks only at files directly inside the chosen folder. Hidden files and unsupported extensions are ignored. Supported video extensions include `.mkv`, `.mp4`, `.avi`, `.m4v`, `.mov`, `.wmv`, `.mpg`, `.mpeg`, `.ts`, `.m2ts`, `.webm`, `.flv`, `.ogm`, `.divx`, and `.vob`.
+A flat movie folder is scanned without recursion, so only files directly inside it are considered. Series-looking folders (a library root, a show folder, or a season folder) are scanned recursively, and you can always override that with **Include subfolders** in the GUI or `--recursive`/`--no-recursive` on the command line. Files deeper than 4 levels or after 2000 videos are skipped with a warning. Hidden files and unsupported extensions are ignored. Supported video extensions include `.mkv`, `.mp4`, `.avi`, `.m4v`, `.mov`, `.wmv`, `.mpg`, `.mpeg`, `.ts`, `.m2ts`, `.webm`, `.flv`, `.ogm`, `.divx`, and `.vob`.
 
 ### Does CineFold rename video files?
 
-No. It creates a folder and moves the video into it with its original name. Subtitles are also moved with their original names.
+Movies keep their original file name; only the folder is generated. Episodes are renamed to `Show - S01E01 - Episode title.mkv` so a season folder sorts correctly. Subtitles are always moved with their original names.
 
 ### Does it work offline?
 
@@ -413,15 +461,16 @@ Previously fetched TMDb responses are cached for 30 days. New lookups and poster
 
 ### Does it support TV series or subtitle downloads?
 
-Not yet. It handles movies only, and it moves subtitle files that already sit next to the video. See [Roadmap](#roadmap).
+TV series are supported: nested show and season folders, episode names, show grouping, season posters, and show-level manual matches. Subtitle downloads still are not; CineFold only moves subtitle files that already sit next to the video. See [Roadmap](#roadmap).
 
 ## Limitations
 
 - **Windows only.** Folder icons rely on Windows `desktop.ini` behavior.
-- **Movies only.** TV series, episodes, and season folders are not supported.
-- **One flat folder at a time.** The scan is not recursive, and one run handles one root folder.
+- **Series numbering is conventional.** `S01E01` and `1x01` are understood; absolute or anime-style numbering is flagged for `REVIEW` and is not applied automatically.
+- **One root folder per run.** Each run scans one browsed folder, at most 4 levels deep and 2000 video files.
+- **Icons are all-or-nothing per folder.** A show or season folder that already has `desktop.ini` or an `.ico` is left untouched, even if its poster changed.
 - **Video names are not changed.** Only the folder name is generated from TMDb.
-- **Manual matches are not saved.** A hand-picked TMDb movie applies to the current scan only; there is no persistent override list yet.
+- **Manual matches are not saved.** A hand-picked movie or show applies to the current scan only; there is no persistent override list yet.
 - **Subtitles are only moved.** They are not downloaded, translated, renamed, or synchronized.
 - **No subtitle matching beyond the base name.** A subtitle must have the same base name as the video.
 - **TMDb only.** There is no IMDb, TVDB, or local metadata provider.
@@ -433,9 +482,10 @@ Not yet. It handles movies only, and it moves subtitle files that already sit ne
 
 ## Roadmap
 
-These are planned, not available in 0.1.0:
+These are planned, not available in 0.2.0:
 
-- **TV series support.** Recognize episode names, group episodes into season folders, and use series metadata.
+- **Absolute and anime numbering.** Map absolute episode numbers onto TMDb seasons automatically.
+- **Saved manual matches.** Keep show and movie overrides between scans.
 - **Subtitle improvements.** Download or select subtitles and rename them to match the video automatically.
 
 No release dates are promised. The [issue tracker](https://github.com/aliaghilii/cinefold/issues) is the place to discuss priorities.

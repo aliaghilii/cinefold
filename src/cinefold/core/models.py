@@ -24,6 +24,23 @@ class MediaKind(StrEnum):
     EPISODE = "episode"
 
 
+class ActionType(StrEnum):
+    """What a plan item does when applied."""
+
+    MOVE = "move"
+    SET_ICON = "set_icon"
+    RENAME_FOLDER = "rename_folder"
+
+    @property
+    def label(self) -> str:
+        """Return the short human label shown in the GUI and CLI."""
+        return {
+            ActionType.MOVE: "Move",
+            ActionType.SET_ICON: "Set icon",
+            ActionType.RENAME_FOLDER: "Rename folder",
+        }[self]
+
+
 @dataclass(frozen=True)
 class ParsedName:
     """Title and year extracted from a file name."""
@@ -38,6 +55,8 @@ class ParsedName:
     episodes: tuple[int, ...] = ()
     episode_title: str | None = None
     absolute: bool = False
+    #: Two-letter origin country guessed from the name, e.g. ``GB`` for "UK".
+    country: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -50,6 +69,7 @@ class ParsedName:
             "episodes": list(self.episodes),
             "episode_title": self.episode_title,
             "absolute": self.absolute,
+            "country": self.country,
         }
 
 
@@ -60,6 +80,12 @@ class MediaFile:
     path: Path
     parsed: ParsedName
     kind: MediaKind = MediaKind.MOVIE
+    #: Folder the user browsed (the scan root), used for placement.
+    library_root: Path | None = None
+    #: Detected show folder around this file, when it already exists.
+    show_folder: Path | None = None
+    #: Detected season folder around this file, when it already exists.
+    season_folder: Path | None = None
 
     def __post_init__(self) -> None:
         # Keep ``kind`` in sync with the parsed name when callers omit it.
@@ -90,6 +116,10 @@ class TmdbShow:
     year: int | None
     poster_path: str | None
     vote_average: float | None = None
+    #: Origin countries from TMDb (two-letter codes), e.g. ``("GB",)``.
+    countries: tuple[str, ...] = ()
+    #: Number of seasons TMDb lists for the show, when known.
+    seasons: int | None = None
 
 
 TmdbSeries = TmdbShow
@@ -165,6 +195,14 @@ class PlannedAction:
     season_poster_path: str | None = None
     show_match: MovieMatch | None = None
     sidecar_targets: list[str] | None = None
+    #: What applying this item does: move a file, set an icon, or rename a folder.
+    action_type: ActionType = ActionType.MOVE
+    #: Stable identity of the show this episode belongs to (see shows.py).
+    identity: str = ""
+    #: Human label for the show group, e.g. ``The Office (UK)``.
+    show_label: str = ""
+    #: TMDb candidates listed on an ambiguous row so the user can pick quickly.
+    candidates: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def source(self) -> Path:
@@ -185,6 +223,10 @@ class PlannedAction:
             "show_folder": str(self.show_folder) if self.show_folder is not None else None,
             "season_number": self.season_number,
             "episode_numbers": list(self.episode_numbers),
+            "action_type": self.action_type.value,
+            "identity": self.identity,
+            "show_label": self.show_label,
+            "candidates": list(self.candidates),
         }
 
 

@@ -30,11 +30,26 @@ from cinefold.appinfo import (
 )
 from cinefold.core.errors import CineFoldError
 from cinefold.core.executor import ApplyResult
-from cinefold.core.matching import apply_manual_match, lookup_movie_input, search_candidates
-from cinefold.core.models import PlannedAction, PlanStatus, TmdbMovie
+from cinefold.core.library import (
+    DEFAULT_MAX_DEPTH,
+    DEFAULT_MAX_FILES,
+    LibraryMode,
+    ScanResult,
+    detect_library_mode,
+)
+from cinefold.core.matching import (
+    apply_manual_match,
+    apply_show_match_to_group,
+    lookup_movie_input,
+    lookup_tv_input,
+    search_candidates,
+    search_tv_candidates,
+)
+from cinefold.core.models import ActionType, PlannedAction, PlanStatus, TmdbMovie
 from cinefold.core.naming import validate_template
-from cinefold.core.planner import summarize
+from cinefold.core.planner import plan_folder_icons, summarize
 from cinefold.core.settings import Settings
+from cinefold.core.shows import ShowGroup, group_actions
 from cinefold.core.tmdb import TmdbClient
 from cinefold.core.undo import UndoError, UndoResult, last_undoable_run
 from cinefold.gui.controller import (
@@ -42,7 +57,7 @@ from cinefold.gui.controller import (
     apply_selected,
     can_select,
     default_selection,
-    scan_plan,
+    scan_plan_report,
     selected_counts,
     undo_last_run,
 )
@@ -297,6 +312,10 @@ class CineFoldWindow(ctk.CTk):
         self.approved: set[str] = set()
         self._rows: dict[str, str] = {}
         self._row_actions: dict[str, PlannedAction] = {}
+        self._row_groups: dict[str, str] = {}
+        self._group_rows: dict[str, list[str]] = {}
+        self._group_headers: dict[str, str] = {}
+        self._groups: dict[str, ShowGroup] = {}
         self._events: queue.Queue[tuple] = queue.Queue()
         self._cancel_event = threading.Event()
         self._scanning = False
@@ -332,7 +351,7 @@ class CineFoldWindow(ctk.CTk):
         )
         ctk.CTkLabel(
             header,
-            text="Organize movie files into clean folders using TMDb metadata",
+            text="Organize movies and TV shows into clean folders using TMDb metadata",
             font=self._fonts["small"],
             text_color="#9aa4b2",
             anchor="w",
@@ -357,14 +376,14 @@ class CineFoldWindow(ctk.CTk):
         picker = ctk.CTkFrame(self)
         picker.grid(row=1, column=0, sticky="ew", padx=18, pady=(8, 0))
         picker.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(picker, text="Movies folder", font=self._fonts["body"]).grid(
+        ctk.CTkLabel(picker, text="Folder", font=self._fonts["body"]).grid(
             row=0, column=0, padx=(14, 8), pady=12
         )
         self.folder_var = tk.StringVar(value="")
         self.folder_entry = ctk.CTkEntry(
             picker,
             textvariable=self.folder_var,
-            placeholder_text="Choose the folder that holds your loose movie files",
+            placeholder_text="Choose a library, a show folder, a season folder, or loose files",
         )
         self.folder_entry.grid(row=0, column=1, sticky="ew", pady=12)
         self.browse_button = ctk.CTkButton(
@@ -379,6 +398,24 @@ class CineFoldWindow(ctk.CTk):
         self.scan_button = ctk.CTkButton(picker, text="Scan", width=110, command=self.start_scan)
         self.scan_button.grid(row=0, column=3, padx=(0, 14), pady=12)
 
+        self.recursive_var = tk.BooleanVar(value=True)
+        self.recursive_box = ctk.CTkCheckBox(
+            picker,
+            text=(
+                f"Include subfolders (up to {DEFAULT_MAX_DEPTH} levels, {DEFAULT_MAX_FILES} files)"
+            ),
+            variable=self.recursive_var,
+            font=self._fonts["small"],
+        )
+        self.recursive_box.grid(row=1, column=1, sticky="w", pady=(0, 10))
+        self.mode_label = ctk.CTkLabel(
+            picker,
+            text="Detected layout: not scanned yet",
+            font=self._fonts["small"],
+            text_color="#9aa4b2",
+            anchor="w",
+        )
+        self.mode_label.grid(row=1, column=2, columnspan=2, sticky="w", pady=(0, 10))
         progress_row = ctk.CTkFrame(self, fg_color="transparent")
         progress_row.grid(row=2, column=0, sticky="ew", padx=18, pady=(10, 0))
         progress_row.grid_columnconfigure(1, weight=1)
@@ -468,6 +505,7 @@ class CineFoldWindow(ctk.CTk):
         self.tree.tag_configure("review", background="#4a3616", foreground="#ffd48a")
         self.tree.tag_configure("skip", foreground="#8b8f96")
         self.tree.tag_configure("error", foreground="#ff9b9b")
+        self.tree.tag_configure("group", background="#2b2d31", foreground="#dfe3e8")
         self.tree.grid(row=0, column=0, sticky="nsew", padx=(2, 0), pady=2)
         scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
         scrollbar.grid(row=0, column=1, sticky="ns", pady=2)
@@ -561,10 +599,21 @@ class CineFoldWindow(ctk.CTk):
 
     def browse(self) -> None:
         chosen = filedialog.askdirectory(
-            parent=self, title="Choose the folder with loose movie files", mustexist=True
+            parent=self, title="Choose a library, show, season, or movie folder", mustexist=True
         )
         if chosen:
             self.folder_var.set(chosen)
+            self._update_detected_mode(Path(chosen))
+
+    def _update_detected_mode(self, folder: Path) -> None:
+        """Show the detected layout and choose the safe recursion default."""
+        try:
+            mode = detect_library_mode(folder)
+        except CineFoldError:
+            self.mode_label.configure(text="Detected layout: unreadable folder")
+            return
+        self.mode_label.configure(text=f"Detected layout: {mode.label}")
+        self.recursive_var.set(mode is not LibraryMode.FLAT)
 
     def start_scan(self) -> None:
         if self._busy:
@@ -590,6 +639,7 @@ class CineFoldWindow(ctk.CTk):
             self.open_settings()
             return
 
+        self._update_detected_mode(root)
         self.root_folder = root
         self.actions = []
         self.selected.clear()
@@ -602,9 +652,10 @@ class CineFoldWindow(ctk.CTk):
         self.progress.set(0)
         self._update_controls()
         settings = self.settings
+        recursive = bool(self.recursive_var.get())
         thread = threading.Thread(
             target=self._scan_worker,
-            args=(root, settings, _make_client(settings), self._cancel_event),
+            args=(root, settings, _make_client(settings), self._cancel_event, recursive),
             daemon=True,
         )
         thread.start()
@@ -616,12 +667,14 @@ class CineFoldWindow(ctk.CTk):
         settings: Settings,
         client: TmdbClient,
         cancel: threading.Event,
+        recursive: bool,
     ) -> None:
         try:
-            actions = scan_plan(
+            actions, report = scan_plan_report(
                 root,
                 settings,
                 client,
+                recursive=recursive,
                 on_progress=lambda progress: self._events.put(("progress", progress)),
                 cancelled=cancel.is_set,
             )
@@ -630,7 +683,7 @@ class CineFoldWindow(ctk.CTk):
         except Exception as exc:  # noqa: BLE001 - never lose a UI thread silently
             self._events.put(("scan_error", f"Unexpected error: {exc}"))
         else:
-            self._events.put(("scan_done", actions))
+            self._events.put(("scan_done", (actions, report)))
 
     def cancel_scan(self) -> None:
         if not self._scanning:
@@ -639,8 +692,14 @@ class CineFoldWindow(ctk.CTk):
         self.cancel_button.configure(state="disabled")
         self._set_status("Cancelling… the current TMDb lookup will finish first.")
 
-    def _handle_scan_done(self, actions: list[PlannedAction]) -> None:
+    def _handle_scan_done(self, actions: list[PlannedAction], report: ScanResult) -> None:
         self._scanning = False
+        self.mode_label.configure(text=f"Detected layout: {report.mode.label}")
+        self.recursive_var.set(report.recursive)
+        if report.warnings:
+            messagebox.showwarning(
+                f"{APP_DISPLAY_NAME}: scan limits", "\n".join(report.warnings), parent=self
+            )
         self.progress.stop()
         self.progress.configure(mode="determinate")
         if self._cancel_event.is_set():
@@ -675,11 +734,24 @@ class CineFoldWindow(ctk.CTk):
             self.tree.delete(item)
         self._rows.clear()
         self._row_actions.clear()
+        self._row_groups.clear()
+        self._group_rows.clear()
+        self._group_headers.clear()
+        self._groups.clear()
 
     def _fill_table(self) -> None:
+        """Show the plan, with one header row per show group of episodes."""
         self._clear_table()
+        groups = group_actions(self.actions)
+        for group in groups:
+            self._groups[group.key] = group
+        placed: set[str] = set()
         for action in self.actions:
             key = action_key(action)
+            group_key = action.identity if action.identity in self._groups else ""
+            if group_key and group_key not in placed:
+                self._insert_group_header(self._groups[group_key])
+                placed.add(group_key)
             item = self.tree.insert(
                 "",
                 "end",
@@ -688,7 +760,46 @@ class CineFoldWindow(ctk.CTk):
             )
             self._rows[key] = item
             self._row_actions[item] = action
+            if group_key:
+                self._row_groups[key] = group_key
+                self._group_rows.setdefault(group_key, []).append(key)
+        self._refresh_group_headers()
         self._update_selection_label()
+
+    def _insert_group_header(self, group: ShowGroup) -> str:
+        """Insert the show header row that anchors a group of episodes."""
+        folder = group.show_folder
+        item = self.tree.insert(
+            "",
+            "end",
+            values=(
+                self._group_check_mark(group),
+                "Show",
+                "",
+                f"{group.label}  ·  {group.episode_count} episode(s)",
+                display_text(folder.name if folder is not None else "—", 70),
+                "Change match re-plans every episode in this show.",
+            ),
+            tags=("group",),
+        )
+        self._group_headers[item] = group.key
+        return item
+
+    def _group_check_mark(self, group: ShowGroup) -> str:
+        selectable = [action for action in group.actions if can_select(action)]
+        if not selectable:
+            return LOCKED
+        keys = {action_key(action) for action in selectable}
+        if keys and keys.issubset(self.selected):
+            return CHECKED
+        return UNCHECKED
+
+    def _refresh_group_headers(self) -> None:
+        for item, group_key in self._group_headers.items():
+            group = self._groups.get(group_key)
+            if group is None:
+                continue
+            self.tree.set(item, "check", self._group_check_mark(group))
 
     def _check_mark(self, action: PlannedAction) -> str:
         if not can_select(action):
@@ -701,20 +812,26 @@ class CineFoldWindow(ctk.CTk):
         note = action.reason
         if action.status == PlanStatus.REVIEW and key in self.approved:
             note = f"{note} Approved when you apply."
-        media_kind = getattr(action.media, "kind", None) or getattr(
-            action.media.parsed, "media_kind", None
-        )
-        type_label = (
-            "Episode"
-            if str(media_kind).lower().endswith("episode") or str(media_kind) == "episode"
-            else "Movie"
-        )
+        if action.action_type is not ActionType.MOVE:
+            type_label = action.action_type.label
+        else:
+            media_kind = getattr(action.media, "kind", None) or getattr(
+                action.media.parsed, "media_kind", None
+            )
+            type_label = (
+                "Episode"
+                if str(media_kind).lower().endswith("episode") or str(media_kind) == "episode"
+                else "Movie"
+            )
+        folder_text = action.folder_name or "—"
+        if action.show_folder is not None and action.action_type is ActionType.MOVE:
+            folder_text = f"{action.show_folder.name}/{folder_text}"
         return (
             check,
             type_label,
             action.status.value.upper(),
             display_text(action.source.name, 80),
-            display_text(action.folder_name or "—", 70),
+            display_text(folder_text, 70),
             display_text(note, 120),
         )
 
@@ -738,6 +855,29 @@ class CineFoldWindow(ctk.CTk):
             if action.status == PlanStatus.REVIEW:
                 self.approved.add(key)
         self._refresh_row(action)
+        self._refresh_group_headers()
+        self._update_selection_label()
+
+    def _toggle_group(self, group_key: str) -> None:
+        """Select or clear every selectable episode of one show group."""
+        group = self._groups.get(group_key)
+        if group is None:
+            return
+        selectable = [action for action in group.actions if can_select(action)]
+        if not selectable:
+            return
+        keys = [action_key(action) for action in selectable]
+        selecting = not all(key in self.selected for key in keys)
+        for action, key in zip(selectable, keys, strict=True):
+            if selecting:
+                self.selected.add(key)
+                if action.status == PlanStatus.REVIEW:
+                    self.approved.add(key)
+            else:
+                self.selected.discard(key)
+                self.approved.discard(key)
+            self._refresh_row(action)
+        self._refresh_group_headers()
         self._update_selection_label()
 
     def _on_tree_click(self, event: tk.Event) -> str | None:
@@ -745,9 +885,14 @@ class CineFoldWindow(ctk.CTk):
             return None
         if self.tree.identify("region", event.x, event.y) != "cell":
             return None
+        item = self.tree.identify_row(event.y)
+        group_key = self._group_headers.get(item)
+        if group_key is not None:
+            self.tree.focus(item)
+            self._toggle_group(group_key)
+            return "break"
         if self.tree.identify_column(event.x) != "#1":
             return None
-        item = self.tree.identify_row(event.y)
         action = self._row_actions.get(item)
         if action is None:
             return None
@@ -756,8 +901,14 @@ class CineFoldWindow(ctk.CTk):
 
     def _on_tree_space(self, _event: tk.Event) -> str:
         item = self.tree.focus()
+        if self._busy:
+            return "break"
+        group_key = self._group_headers.get(item)
+        if group_key is not None:
+            self._toggle_group(group_key)
+            return "break"
         action = self._row_actions.get(item)
-        if action is not None and not self._busy:
+        if action is not None:
             self._toggle_row(action)
         return "break"
 
@@ -767,7 +918,27 @@ class CineFoldWindow(ctk.CTk):
     def _focused_action(self) -> PlannedAction | None:
         return self._row_actions.get(self.tree.focus())
 
+    def _focused_group(self) -> ShowGroup | None:
+        group_key = self._group_headers.get(self.tree.focus())
+        if group_key is None:
+            return None
+        return self._groups.get(group_key)
+
+    def _group_for_action(self, action: PlannedAction) -> ShowGroup | None:
+        """Return the show group an episode row belongs to, if any."""
+        if action.identity:
+            group = self._groups.get(action.identity)
+            if group is not None:
+                return group
+        if action.show_label:
+            for group in self._groups.values():
+                if group.label == action.show_label:
+                    return group
+        return None
+
     def _can_change_match(self) -> bool:
+        if self._focused_group() is not None:
+            return True
         action = self._focused_action()
         return action is not None and action.status in (
             PlanStatus.READY,
@@ -776,32 +947,86 @@ class CineFoldWindow(ctk.CTk):
         )
 
     def change_match(self) -> None:
-        """Open the TMDb picker for the focused row."""
+        """Open the TMDb picker for the focused show group or row."""
         if self._busy:
             return
-        action = self._focused_action()
-        if action is None or action.status not in (
-            PlanStatus.READY,
-            PlanStatus.REVIEW,
-            PlanStatus.ERROR,
-        ):
-            messagebox.showinfo(
-                APP_DISPLAY_NAME,
-                "Select a row first. Any READY, REVIEW, or ERROR row can be matched by hand.",
-                parent=self,
-            )
-            return
+        group = self._focused_group()
+        if group is None:
+            action = self._focused_action()
+            if action is None or action.status not in (
+                PlanStatus.READY,
+                PlanStatus.REVIEW,
+                PlanStatus.ERROR,
+            ):
+                messagebox.showinfo(
+                    APP_DISPLAY_NAME,
+                    "Select a show header or a row first. Any READY, REVIEW, or ERROR "
+                    "row can be matched by hand.",
+                    parent=self,
+                )
+                return
+            group = self._group_for_action(action)
+            if group is None:
+                client = _make_client(self.settings)
+                dialog = ChangeMatchDialog(
+                    self,
+                    source_name=action.source.name,
+                    title=action.media.parsed.title,
+                    year=action.media.parsed.year,
+                    on_choose=lambda movie, director: self._manual_match_chosen(
+                        action, movie, director
+                    ),
+                    search=lambda title, year: search_candidates(client, title, year),
+                    lookup=lambda text: lookup_movie_input(client, text),
+                )
+                dialog.after(200, dialog.focus_set)
+                return
+        self._open_show_dialog(group)
+
+    def _open_show_dialog(self, group: ShowGroup) -> None:
+        """Search TMDb TV for the show behind a whole group of episodes."""
         client = _make_client(self.settings)
+        identity = group.identity
         dialog = ChangeMatchDialog(
             self,
-            source_name=action.source.name,
-            title=action.media.parsed.title,
-            year=action.media.parsed.year,
-            on_choose=lambda movie, director: self._manual_match_chosen(action, movie, director),
-            search=lambda title, year: search_candidates(client, title, year),
-            lookup=lambda text: lookup_movie_input(client, text),
+            source_name=f"{group.label} ({group.episode_count} episode(s))",
+            title=identity.title,
+            year=identity.year,
+            on_choose=lambda show, _director: self._manual_show_chosen(group.key, show),
+            search=lambda title, year: search_tv_candidates(client, title, year),
+            lookup=lambda text: lookup_tv_input(client, text),
+            mode="tv",
         )
         dialog.after(200, dialog.focus_set)
+
+    def _manual_show_chosen(self, group_key: str, show: TmdbMovie) -> None:
+        """Re-plan every episode of a group around the hand-picked show."""
+        group = self._groups.get(group_key)
+        if group is None:
+            return
+        updated = apply_show_match_to_group(
+            group.actions, self.settings, _make_client(self.settings), show
+        )
+        replacements = {action_key(action): action for action in updated}
+        for index, existing in enumerate(self.actions):
+            replacement = replacements.get(action_key(existing))
+            if replacement is not None:
+                self.actions[index] = replacement
+                self.selected.discard(action_key(existing))
+                self.approved.discard(action_key(existing))
+        # Icons follow the show poster, so rebuild them for the new match.
+        moves = [action for action in self.actions if action.action_type is ActionType.MOVE]
+        icons = plan_folder_icons(moves, self.settings)
+        self.actions = [
+            action for action in self.actions if action.action_type is not ActionType.SET_ICON
+        ] + icons
+        self.selected &= {action_key(action) for action in self.actions}
+        self._fill_table()
+        self._set_status(
+            f"{len(updated)} episode(s) of {display_text(group.label, 60)} now match "
+            f"{display_text(str(getattr(show, 'title', '')), 60)}. "
+            "The rows are unchecked; tick them to apply."
+        )
 
     def _manual_match_chosen(
         self, action: PlannedAction, movie: TmdbMovie, director: str | None
@@ -842,20 +1067,37 @@ class CineFoldWindow(ctk.CTk):
         return None
 
     def _show_details(self, action: PlannedAction) -> None:
-        match = action.match
+        match = action.match or action.show_match
         lines = [
+            f"Action: {action.action_type.label}",
             f"File: {action.source.name}",
+            f"Show: {action.show_label or '—'}",
             f"Parsed title: {action.media.parsed.title}",
             f"Parsed year: {action.media.parsed.year or '—'}",
             f"Parse confidence: {action.media.parsed.confidence:.2f}",
         ]
+        if action.action_type is ActionType.SET_ICON:
+            lines.append(f"Folder: {action.source}")
         if match is not None:
             lines += [
                 "",
                 f"TMDb: {match.movie.title} ({match.movie.year or '—'})",
+                f"TMDb id: {match.movie.tmdb_id}",
                 f"Director: {match.director or '—'}",
                 f"Match score: {match.score:.2f}",
             ]
+        if action.candidates:
+            lines += ["", "TMDb candidates:"]
+            for candidate in action.candidates:
+                title = candidate.get("title", "?")
+                year = candidate.get("year") or "—"
+                countries = ", ".join(candidate.get("countries") or []) or "—"
+                seasons = candidate.get("seasons")
+                seasons_text = f", {seasons} season(s)" if seasons is not None else ""
+                lines.append(
+                    f"  · {title} ({year}) — {countries}{seasons_text} "
+                    f"[id {candidate.get('tmdb_id')}]"
+                )
         lines += ["", f"New folder: {action.folder_name or '—'}", f"Note: {action.reason or '—'}"]
         messagebox.showinfo(f"{APP_DISPLAY_NAME}: details", "\n".join(lines), parent=self)
 
@@ -906,13 +1148,23 @@ class CineFoldWindow(ctk.CTk):
                 parent=self,
             )
             return
-        lines = [f"Move {total} file(s) into new folders under:", str(self.root_folder), ""]
+        moves, icons, renames = self._selected_kinds()
+        summary = []
+        if moves:
+            summary.append(f"move {moves} file(s)")
+        if icons:
+            summary.append(f"set {icons} folder icon(s)")
+        if renames:
+            summary.append(f"rename {renames} folder(s)")
+        lines = [f"Apply: {', '.join(summary) or 'nothing'} under:", str(self.root_folder), ""]
         if reviewed:
             lines += [
                 f"{reviewed} flagged match(es) will be approved and applied "
                 "because you ticked them.",
                 "",
             ]
+        if icons:
+            lines += ["Existing icons and desktop.ini files are never overwritten.", ""]
         lines.append("Existing folders and files are never overwritten. You can undo this run.")
         if not messagebox.askyesno(
             f"{APP_DISPLAY_NAME}: confirm", "\n".join(lines), icon="warning", parent=self
@@ -936,6 +1188,22 @@ class CineFoldWindow(ctk.CTk):
         )
         thread.start()
         self.after(80, self._poll_events)
+
+    def _selected_kinds(self) -> tuple[int, int, int]:
+        """Count selected rows by what they do: moves, icons, renames."""
+        moves = icons = renames = 0
+        for action in self.actions:
+            if action_key(action) not in self.selected:
+                continue
+            if action.status not in (PlanStatus.READY, PlanStatus.REVIEW):
+                continue
+            if action.action_type is ActionType.SET_ICON:
+                icons += 1
+            elif action.action_type is ActionType.RENAME_FOLDER:
+                renames += 1
+            else:
+                moves += 1
+        return moves, icons, renames
 
     def _apply_worker(
         self,
@@ -976,11 +1244,16 @@ class CineFoldWindow(ctk.CTk):
         applied_keys: set[str] = set()
         for outcome in outcomes:
             key = action_key(outcome.action)
-            if outcome.status == "moved":
+            if outcome.status in ("moved", "iconed", "renamed"):
+                applied_keys.add(key)
+            elif outcome.status == "skipped":
+                outcome.action.status = PlanStatus.SKIP
+                outcome.action.reason = outcome.message or "The action was skipped."
+                remaining.append(outcome.action)
                 applied_keys.add(key)
             else:
                 outcome.action.status = PlanStatus.ERROR
-                outcome.action.reason = outcome.message or "The move failed."
+                outcome.action.reason = outcome.message or "The action failed."
                 remaining.append(outcome.action)
                 applied_keys.add(key)
         for action in self.actions:
@@ -993,10 +1266,11 @@ class CineFoldWindow(ctk.CTk):
         self.approved.clear()
         self._fill_table()
 
-        self._set_status(f"Moved {moved} file(s), {failed} failed.")
+        icons = result.icons
+        self._set_status(f"Moved {moved} file(s), set {icons} icon(s), {failed} failed.")
         self._refresh_undo_state()
         self._update_controls()
-        text = f"Moved {moved} file(s)."
+        text = f"Moved {moved} file(s), set {icons} folder icon(s)."
         if failed:
             text += f"\n{failed} failed; see the note column for the reason."
         if moved:
@@ -1087,7 +1361,8 @@ class CineFoldWindow(ctk.CTk):
             else:
                 self._set_status(f"Scanning… {progress.total} video file(s) found.")
         elif kind == "scan_done":
-            self._handle_scan_done(event[1])
+            actions, report = event[1]
+            self._handle_scan_done(actions, report)
         elif kind == "scan_error":
             self._scanning = False
             self.progress.stop()

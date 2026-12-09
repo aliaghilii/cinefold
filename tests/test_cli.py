@@ -229,3 +229,100 @@ def test_match_option_rejects_a_bad_spec(
 
     assert cli.main(["preview", str(movies), "--match", "just-a-name"]) == 1
     assert "FILE=TMDB_ID" in capsys.readouterr().err
+
+
+# -- series libraries -------------------------------------------------------
+
+
+def _office_shows() -> dict:
+    from cinefold.core.models import TmdbEpisode, TmdbSeason, TmdbShow
+
+    fake = FakeTmdb()
+    fake.shows = {
+        "the office": [
+            TmdbShow(2316, "The Office", "The Office", 2005, "/us.jpg", 8.0, ("US",), 9),
+            TmdbShow(2996, "The Office", "The Office", 2001, "/uk.jpg", 8.2, ("GB",), 2),
+        ]
+    }
+    fake.seasons = {
+        (2316, 1): TmdbSeason(
+            1, "/us_s1.jpg", [TmdbEpisode(1, 1, "Pilot"), TmdbEpisode(1, 2, "Diversity Day")]
+        ),
+        (2996, 1): TmdbSeason(
+            1, "/uk_s1.jpg", [TmdbEpisode(1, 1, "Downsize"), TmdbEpisode(1, 2, "Work Experience")]
+        ),
+    }
+    return fake
+
+
+def test_preview_scans_show_and_season_folders(
+    tmp_path: Path,
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = _office_shows()
+    monkeypatch.setattr(cli, "_make_client", lambda _settings: fake)
+    use_key()
+    season = tmp_path / "The Office (2005)" / "Season 1"
+    season.mkdir(parents=True)
+    write_media(season, "The.Office.S01E01.mkv")
+
+    assert cli.main(["preview", str(tmp_path)]) == 0
+
+    output = capsys.readouterr().out
+    assert "Detected: a library with several shows." in output
+    assert "[The Office (2005)]" in output
+    assert "Episode" in output
+
+
+def test_no_recursive_ignores_subfolders(
+    tmp_path: Path,
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = _office_shows()
+    monkeypatch.setattr(cli, "_make_client", lambda _settings: fake)
+    use_key()
+    season = tmp_path / "The Office (2005)" / "Season 1"
+    season.mkdir(parents=True)
+    write_media(season, "The.Office.S01E01.mkv")
+
+    assert cli.main(["preview", str(tmp_path), "--no-recursive"]) == 0
+    assert "No video files found" in capsys.readouterr().out
+
+
+def test_match_show_replans_the_whole_group(
+    tmp_path: Path,
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = _office_shows()
+    monkeypatch.setattr(cli, "_make_client", lambda _settings: fake)
+    use_key()
+    write_media(tmp_path, "The.Office.S01E01.mkv")
+    write_media(tmp_path, "The.Office.S01E02.mkv")
+
+    assert cli.main(["preview", str(tmp_path), "--match-show", "The Office=2996"]) == 0
+
+    output = capsys.readouterr().out
+    assert "The Office (2001)" in output
+    assert "Matched by hand with --match-show." in output
+    assert "2 ready" in output
+
+
+def test_match_show_rejects_an_unknown_group(
+    tmp_path: Path,
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = _office_shows()
+    monkeypatch.setattr(cli, "_make_client", lambda _settings: fake)
+    use_key()
+    write_media(tmp_path, "The.Office.S01E01.mkv")
+
+    assert cli.main(["preview", str(tmp_path), "--match-show", "Frasier=1"]) == 1
+    assert "no show group or file matches" in capsys.readouterr().err

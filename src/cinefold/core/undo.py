@@ -132,10 +132,37 @@ def _restore_entry(entry: dict[str, Any], outcomes: list[UndoOutcome]) -> None:
     source = Path(entry["source"])
     target = Path(entry["target"])
     folder = Path(entry["folder"])
+    status = entry.get("status")
     entry["undone"] = True
     entry["undone_at"] = datetime.now().isoformat(timespec="seconds")
 
-    if entry.get("status") != "moved":
+    if status == "renamed":
+        if not path_exists(target):
+            entry["undone_status"] = "skipped"
+            outcomes.append(UndoOutcome(str(source), "skipped", "The renamed folder is gone."))
+        elif path_exists(source):
+            entry["undone_status"] = "skipped"
+            outcomes.append(
+                UndoOutcome(str(source), "skipped", "A folder already exists at the old path.")
+            )
+        else:
+            try:
+                shutil.move(fs_path(target), fs_path(source))
+            except OSError as exc:
+                entry["undone_status"] = "failed"
+                outcomes.append(UndoOutcome(str(source), "failed", str(exc)))
+            else:
+                entry["undone_status"] = "restored"
+                outcomes.append(UndoOutcome(str(source), "restored"))
+        return
+
+    if status == "iconed":
+        entry["undone_status"] = "icon-removed"
+        for icon_file in entry.get("icon_files") or []:
+            _remove_file(Path(icon_file))
+        return
+
+    if status != "moved":
         entry["undone_status"] = "skipped"
         return
     if not path_exists(target):
@@ -200,10 +227,11 @@ def undo_run(log_path: Path) -> UndoResult:
         raise UndoError(f"Run log is not valid: {log_path}") from exc
 
     entries = data.get("entries") or []
-    moved_entries = [entry for entry in entries if entry.get("status") == "moved"]
+    changed_statuses = {"moved", "renamed", "iconed"}
+    moved_entries = [entry for entry in entries if entry.get("status") in changed_statuses]
     already_undone = all(entry.get("undone") for entry in moved_entries)
     if not moved_entries:
-        raise UndoError("That run did not move any files.")
+        raise UndoError("That run did not change any files.")
     if already_undone:
         raise UndoError("That run has already been undone.")
 
