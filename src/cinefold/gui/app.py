@@ -15,6 +15,7 @@ import threading
 import tkinter as tk
 import webbrowser
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -30,6 +31,7 @@ from cinefold.appinfo import (
 )
 from cinefold.core.errors import CineFoldError
 from cinefold.core.executor import ApplyResult
+from cinefold.core.icons import refresh_icons, repair_icons
 from cinefold.core.library import (
     DEFAULT_MAX_DEPTH,
     DEFAULT_MAX_FILES,
@@ -47,6 +49,14 @@ from cinefold.core.matching import (
 )
 from cinefold.core.models import ActionType, PlannedAction, PlanStatus, TmdbMovie
 from cinefold.core.naming import validate_template
+from cinefold.core.options import (
+    PRESET_LABELS,
+    PRESET_NAMES,
+    SWITCH_KEYS,
+    SWITCH_LABELS,
+    ActionOptions,
+    OptionsPreset,
+)
 from cinefold.core.planner import plan_folder_icons, summarize
 from cinefold.core.settings import Settings
 from cinefold.core.shows import ShowGroup, group_actions
@@ -83,7 +93,7 @@ def _make_client(settings: Settings) -> TmdbClient:
 
 
 class SettingsDialog(ctk.CTkToplevel):
-    """Edit the API key, folder template, language, and icon preference."""
+    """Edit the API key, templates, and what CineFold is allowed to do."""
 
     def __init__(
         self,
@@ -93,13 +103,16 @@ class SettingsDialog(ctk.CTkToplevel):
     ) -> None:
         super().__init__(master)
         self.title(f"{APP_DISPLAY_NAME}: Settings")
-        self.geometry("620x470")
+        self.geometry("640x760")
         self.resizable(False, False)
         self.transient(master)
         self._on_saved = on_saved
         self._settings = settings
         self._key_visible = tk.BooleanVar(value=False)
-        self._icon_var = tk.BooleanVar(value=settings.set_folder_icon)
+        self._action_vars: dict[str, tk.BooleanVar] = {
+            key: tk.BooleanVar(value=getattr(settings.actions, key)) for key in SWITCH_KEYS
+        }
+        self._preset_var = tk.StringVar(value=settings.actions.preset().label)
 
         body = ctk.CTkFrame(self)
         body.pack(fill="both", expand=True, padx=18, pady=16)
@@ -154,18 +167,62 @@ class SettingsDialog(ctk.CTkToplevel):
         self._language_entry.grid(row=5, column=1, sticky="w", padx=(12, 0), pady=(0, 14))
         self._language_entry.insert(0, settings.language)
 
-        ctk.CTkCheckBox(
+        ctk.CTkLabel(
             body,
-            text="Set the movie poster as the folder icon",
-            variable=self._icon_var,
-        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(0, 14))
+            text="Actions",
+            anchor="w",
+            font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"),
+        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        ctk.CTkLabel(
+            body,
+            text="Preset",
+            anchor="w",
+            font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
+        ).grid(row=7, column=0, sticky="w", pady=(0, 4))
+        presets = [PRESET_LABELS[name] for name in PRESET_NAMES]
+        presets.append(PRESET_LABELS[OptionsPreset.CUSTOM.value])
+        self._preset_menu = ctk.CTkOptionMenu(
+            body,
+            values=presets,
+            variable=self._preset_var,
+            width=240,
+            command=self._preset_chosen,
+        )
+        self._preset_menu.grid(row=7, column=1, sticky="w", padx=(12, 0), pady=(0, 6))
+
+        actions_frame = ctk.CTkFrame(body, fg_color="#25272b")
+        actions_frame.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        for index, key in enumerate(SWITCH_KEYS):
+            checkbox = ctk.CTkCheckBox(
+                actions_frame,
+                text=SWITCH_LABELS[key],
+                variable=self._action_vars[key],
+                command=self._switch_changed,
+            )
+            if key == "separate_library":
+                # Stored now so the setting survives; the library phase uses it.
+                checkbox.configure(state="disabled")
+            checkbox.grid(row=index, column=0, sticky="w", padx=14, pady=4)
+        body.grid_rowconfigure(8, weight=1)
+
+        ctk.CTkLabel(
+            body,
+            text=(
+                "A switched-off action is not planned at all, so it never appears in the "
+                "preview. With Move off, Rename changes names without moving files."
+            ),
+            wraplength=560,
+            justify="left",
+            text_color="#9aa4b2",
+            anchor="w",
+        ).grid(row=9, column=0, columnspan=2, sticky="w", pady=(0, 8))
 
         ctk.CTkLabel(
             body,
             text=f"Saved in {Settings.default_path()}",
             text_color="#9aa4b2",
             anchor="w",
-        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ).grid(row=10, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         buttons = ctk.CTkFrame(self, fg_color="transparent")
         buttons.pack(fill="x", padx=18, pady=(0, 16))
@@ -193,6 +250,26 @@ class SettingsDialog(ctk.CTkToplevel):
     def _toggle_key_visibility(self) -> None:
         self._key_entry.configure(show="" if self._key_visible.get() else "•")
 
+    def _current_options(self) -> ActionOptions:
+        return ActionOptions.from_mapping(
+            {key: variable.get() for key, variable in self._action_vars.items()}
+        )
+
+    def _set_options(self, options: ActionOptions) -> None:
+        for key, variable in self._action_vars.items():
+            variable.set(getattr(options, key))
+        self._preset_var.set(options.preset().label)
+
+    def _preset_chosen(self, label: str) -> None:
+        for name in PRESET_NAMES:
+            if PRESET_LABELS[name] == label:
+                self._set_options(ActionOptions.for_preset(name))
+                return
+
+    def _switch_changed(self) -> None:
+        """Keep the preset label honest when a single switch is toggled."""
+        self._preset_var.set(self._current_options().preset().label)
+
     def _save(self) -> None:
         template = self._template_entry.get().strip()
         language = self._language_entry.get().strip() or "en-US"
@@ -202,11 +279,12 @@ class SettingsDialog(ctk.CTkToplevel):
             messagebox.showerror(APP_DISPLAY_NAME, str(exc), parent=self)
             return
 
-        candidate = Settings(
+        candidate = replace(
+            self._settings,
             tmdb_api_key=self._key_entry.get().strip(),
             folder_template=template,
-            set_folder_icon=self._icon_var.get(),
             language=language,
+            actions=self._current_options(),
         )
         try:
             path = candidate.save()
@@ -535,6 +613,24 @@ class CineFoldWindow(ctk.CTk):
             command=self.confirm_undo,
         )
         self.undo_button.pack(side="left", padx=(10, 0))
+        self.refresh_icons_button = ctk.CTkButton(
+            footer,
+            text="Refresh icons",
+            width=120,
+            fg_color="#3a3d42",
+            hover_color="#484c53",
+            command=self.refresh_folder_icons,
+        )
+        self.refresh_icons_button.pack(side="left", padx=(10, 0))
+        self.repair_icons_button = ctk.CTkButton(
+            footer,
+            text="Repair icons…",
+            width=125,
+            fg_color="#3a3d42",
+            hover_color="#484c53",
+            command=self.repair_folder_icons,
+        )
+        self.repair_icons_button.pack(side="left", padx=(10, 0))
         self.footer_label = ctk.CTkLabel(
             footer,
             text="Review rows are never applied unless you tick them.",
@@ -1148,10 +1244,13 @@ class CineFoldWindow(ctk.CTk):
                 parent=self,
             )
             return
-        moves, icons, renames = self._selected_kinds()
+        moves, icons, renames, subtitles = self._selected_kinds()
         summary = []
         if moves:
-            summary.append(f"move {moves} file(s)")
+            move_text = f"move {moves} file(s)"
+            if subtitles:
+                move_text += f" with {subtitles} subtitle(s)"
+            summary.append(move_text)
         if icons:
             summary.append(f"set {icons} folder icon(s)")
         if renames:
@@ -1189,9 +1288,9 @@ class CineFoldWindow(ctk.CTk):
         thread.start()
         self.after(80, self._poll_events)
 
-    def _selected_kinds(self) -> tuple[int, int, int]:
-        """Count selected rows by what they do: moves, icons, renames."""
-        moves = icons = renames = 0
+    def _selected_kinds(self) -> tuple[int, int, int, int]:
+        """Count selected rows by action type, plus the subtitles that travel."""
+        moves = icons = renames = subtitles = 0
         for action in self.actions:
             if action_key(action) not in self.selected:
                 continue
@@ -1203,7 +1302,8 @@ class CineFoldWindow(ctk.CTk):
                 renames += 1
             else:
                 moves += 1
-        return moves, icons, renames
+                subtitles += len(action.sidecars)
+        return moves, icons, renames, subtitles
 
     def _apply_worker(
         self,
@@ -1267,12 +1367,21 @@ class CineFoldWindow(ctk.CTk):
         self._fill_table()
 
         icons = result.icons
-        self._set_status(f"Moved {moved} file(s), set {icons} icon(s), {failed} failed.")
+        warning_count = len(result.warnings)
+        self._set_status(
+            f"Moved {moved} file(s), set {icons} icon(s), {failed} failed, "
+            f"{warning_count} warning(s)."
+        )
         self._refresh_undo_state()
         self._update_controls()
         text = f"Moved {moved} file(s), set {icons} folder icon(s)."
         if failed:
             text += f"\n{failed} failed; see the note column for the reason."
+        if warning_count:
+            text += (
+                f"\n{warning_count} warning(s) were recorded in the run log "
+                "(icon diagnostics included)."
+            )
         if moved:
             text += "\n\nYou can undo this run with the Undo button."
         messagebox.showinfo(f"{APP_DISPLAY_NAME}: done", text, parent=self)
@@ -1336,6 +1445,84 @@ class CineFoldWindow(ctk.CTk):
         else:
             self._undo_available = True
         self._update_controls()
+
+    # -- icon maintenance ---------------------------------------------------
+
+    def _icons_target_folder(self) -> Path | None:
+        """Return the folder whose icons should be refreshed, if one is chosen."""
+        if self.root_folder is not None:
+            return self.root_folder
+        text = self.folder_var.get().strip().strip('"')
+        if not text:
+            return None
+        path = Path(text)
+        return path if path.is_dir() else None
+
+    def refresh_folder_icons(self) -> None:
+        """Ask Explorer to re-read the icons under the chosen folder."""
+        if self._busy:
+            return
+        folder = self._icons_target_folder()
+        if folder is None:
+            messagebox.showinfo(
+                APP_DISPLAY_NAME,
+                "Choose a folder first; its icons are refreshed below it.",
+                parent=self,
+            )
+            return
+        self._set_status(f"Asking Explorer to refresh the icons under {folder}…")
+        try:
+            result = refresh_icons(folder)
+        except (CineFoldError, OSError) as exc:
+            self._set_status(str(exc), error=True)
+            messagebox.showerror(APP_DISPLAY_NAME, str(exc), parent=self)
+            return
+        text = f"Asked Explorer to refresh {result.folders} folder(s)."
+        if result.warnings:
+            text += f" {result.warnings[0]}"
+        self._set_status(text)
+
+    def repair_folder_icons(self) -> None:
+        """Re-apply the icon files and attributes recorded in earlier runs."""
+        if self._busy:
+            return
+        if not messagebox.askyesno(
+            f"{APP_DISPLAY_NAME}: repair icons",
+            "Rewrite desktop.ini and re-apply the folder icon attributes for the folders "
+            f"{APP_DISPLAY_NAME} iconised in earlier runs?\n\n"
+            "Posters are not downloaded again; folder.ico is reused.",
+            parent=self,
+        ):
+            return
+        try:
+            result = repair_icons()
+        except (CineFoldError, OSError) as exc:
+            self._set_status(str(exc), error=True)
+            messagebox.showerror(APP_DISPLAY_NAME, str(exc), parent=self)
+            return
+        if not result.outcomes:
+            messagebox.showinfo(
+                APP_DISPLAY_NAME,
+                "No folder icons from earlier runs were found. Scan a folder and set "
+                f"icons first; repair only touches folders {APP_DISPLAY_NAME} has iconised.",
+                parent=self,
+            )
+            return
+        lines = [
+            f"Repaired {result.repaired}, skipped {result.skipped}, failed {result.failed}.",
+            "",
+        ]
+        for outcome in result.outcomes:
+            if outcome.status == "repaired":
+                continue
+            lines.append(f"{outcome.status.upper()}: {outcome.folder}")
+            if outcome.message:
+                lines.append(f"  {outcome.message}")
+        messagebox.showinfo(f"{APP_DISPLAY_NAME}: repair icons", "\n".join(lines[:30]), parent=self)
+        self._set_status(
+            f"Repaired {result.repaired} folder icon(s), skipped {result.skipped}, "
+            f"failed {result.failed}."
+        )
 
     # -- events / controls --------------------------------------------------
 
@@ -1411,6 +1598,8 @@ class CineFoldWindow(ctk.CTk):
         self.undo_button.configure(
             state="normal" if not busy and self._undo_available else "disabled"
         )
+        self.refresh_icons_button.configure(state="disabled" if busy else "normal")
+        self.repair_icons_button.configure(state="disabled" if busy else "normal")
 
     def _set_status(self, text: str, *, error: bool = False) -> None:
         self.status_label.configure(

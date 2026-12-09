@@ -11,6 +11,7 @@ from pathlib import Path
 from cinefold.appinfo import APP_NAME
 from cinefold.core.errors import SettingsError
 from cinefold.core.naming import validate_template
+from cinefold.core.options import ActionOptions
 
 __all__ = [
     "CONFIG_FILE_NAME",
@@ -55,13 +56,29 @@ class Settings:
 
     tmdb_api_key: str = field(default="", repr=False)
     folder_template: str = DEFAULT_FOLDER_TEMPLATE
-    set_folder_icon: bool = True
+    actions: ActionOptions = field(default_factory=ActionOptions)
     language: str = "en-US"
     series_folder_template: str = "{title} ({year})"
     season_folder_template: str = "Season {season}"
     season_folder_format: str = "Season {season}"
-    rename_episode_files: bool = True
-    rename_episodes: bool = True
+
+    @property
+    def set_folder_icon(self) -> bool:
+        """Whether folder icons are on (the icon switch, kept for old callers)."""
+        return self.actions.icons
+
+    @set_folder_icon.setter
+    def set_folder_icon(self, value: bool) -> None:
+        self.actions.icons = bool(value)
+
+    @property
+    def rename_episode_files(self) -> bool:
+        """Whether file names may change (the rename switch)."""
+        return self.actions.rename
+
+    @rename_episode_files.setter
+    def rename_episode_files(self, value: bool) -> None:
+        self.actions.rename = bool(value)
 
     @staticmethod
     def default_path() -> Path:
@@ -94,8 +111,7 @@ class Settings:
             raise SettingsError("folder_template must be a string.")
         validate_template(template)
         settings.folder_template = template
-        if isinstance(raw.get("set_folder_icon"), bool):
-            settings.set_folder_icon = raw["set_folder_icon"]
+        settings.actions = cls._actions_from_mapping(raw)
         series_template = raw.get("series_folder_template", settings.series_folder_template)
         if isinstance(series_template, str):
             settings.series_folder_template = series_template
@@ -107,16 +123,25 @@ class Settings:
         if isinstance(season_template, str):
             settings.season_folder_template = season_template
             settings.season_folder_format = season_template
-        rename = raw.get(
-            "rename_episode_files", raw.get("rename_episodes", settings.rename_episode_files)
-        )
-        if isinstance(rename, bool):
-            settings.rename_episode_files = rename
-            settings.rename_episodes = rename
         language = raw.get("language", "en-US")
         if isinstance(language, str) and language.strip():
             settings.language = language.strip()
         return settings
+
+    @staticmethod
+    def _actions_from_mapping(raw: dict) -> ActionOptions:
+        """Read the action switches, falling back to the pre-0.3 flat keys."""
+        stored = raw.get("actions")
+        options = ActionOptions.from_mapping(stored)
+        if isinstance(stored, dict):
+            return options
+        legacy_icon = raw.get("set_folder_icon")
+        if isinstance(legacy_icon, bool):
+            options.icons = legacy_icon
+        legacy_rename = raw.get("rename_episode_files", raw.get("rename_episodes"))
+        if isinstance(legacy_rename, bool):
+            options.rename = legacy_rename
+        return options
 
     def to_dict(self) -> dict:
         data = asdict(self)

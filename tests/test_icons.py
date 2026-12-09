@@ -18,6 +18,7 @@ from cinefold.core.icons import (
 )
 from cinefold.core.models import MediaFile, MovieMatch, PlannedAction, PlanStatus, TmdbMovie
 from cinefold.core.naming import parse_filename
+from cinefold.core.options import ActionOptions
 from cinefold.core.settings import Settings
 from cinefold.core.undo import undo_run
 from conftest import write_media
@@ -66,11 +67,16 @@ def test_icon_creates_ico_and_desktop_ini(tmp_path: Path) -> None:
 
     created = set_folder_icon(action, download=download)
 
-    assert len(created) == 2
+    assert len(created.files) == 2
     assert (action.folder / "folder.ico").is_file()
     assert (action.folder / "desktop.ini").is_file()
-    assert "IconFile=folder.ico" in (action.folder / "desktop.ini").read_text(encoding="utf-8")
-    assert "IconIndex=0" in (action.folder / "desktop.ini").read_text(encoding="utf-8")
+    ini = (action.folder / "desktop.ini").read_text(encoding="ascii")
+    assert "IconResource=folder.ico,0" in ini
+    assert "IconFile=folder.ico" in ini
+    assert "IconIndex=0" in ini
+    assert created.diagnostics is not None
+    assert created.diagnostics.icon_bytes > 0
+    assert "256x256" in created.diagnostics.icon_sizes
 
 
 def test_icon_ico_has_all_sizes(tmp_path: Path) -> None:
@@ -203,7 +209,7 @@ def test_icon_disabled_skips_setter(tmp_path: Path) -> None:
     _apply(
         [action],
         root=movies,
-        settings=Settings(set_folder_icon=False),
+        settings=Settings(actions=ActionOptions(icons=False)),
         log_dir=tmp_path / "runs",
         icon_setter=setter,
     )
@@ -221,7 +227,7 @@ def test_undo_keeps_desktop_ini_and_ico_the_run_did_not_create(tmp_path: Path) -
     result = apply_plan(
         [action],
         root=movies,
-        settings=Settings(set_folder_icon=False),
+        settings=Settings(actions=ActionOptions(icons=False)),
         log_dir=tmp_path / "runs",
     )
     assert result.moved == 1

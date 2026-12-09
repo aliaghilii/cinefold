@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from cinefold.core.errors import SettingsError
+from cinefold.core.options import ActionOptions
 from cinefold.core.settings import (
     DEFAULT_FOLDER_TEMPLATE,
     Settings,
@@ -28,7 +29,7 @@ def test_roundtrip(tmp_path: Path) -> None:
     original = Settings(
         tmdb_api_key="abcdefgh12345678",
         folder_template="{title} ({year})",
-        set_folder_icon=False,
+        actions=ActionOptions(icons=False),
         language="fa-IR",
     )
     path = original.save(tmp_path / "config.json")

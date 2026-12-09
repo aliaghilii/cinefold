@@ -19,13 +19,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from cinefold.core.icons import IconOutcome
 from cinefold.core.models import ActionType, MediaKind, PlannedAction, PlanStatus
 from cinefold.core.paths import fs_path, make_dirs, path_exists
 from cinefold.core.runlog import new_log, new_run_id, runs_dir, write_log
 from cinefold.core.settings import Settings
 
-#: Callable that sets the folder icon and returns the files it created.
-IconSetter = Callable[[PlannedAction], list[Path]]
+#: Callable that sets the folder icon and returns what it created.
+IconSetter = Callable[[PlannedAction], "IconOutcome | list[Path]"]
 
 #: Order in which action types run: a rename must precede moves inside it.
 _ACTION_ORDER = {
@@ -51,6 +52,8 @@ class ApplyResult:
     run_id: str
     log_path: Path | None
     outcomes: list[ActionOutcome] = field(default_factory=list)
+    #: Every warning recorded in the run log, including icon diagnostics.
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def moved(self) -> int:
@@ -104,10 +107,29 @@ def _new_entry(action: PlannedAction, root: Path) -> dict:
         "folder_created": False,
         "sidecars": [],
         "icon_files": [],
+        "icon_diagnostics": None,
         "warnings": [],
         "status": "failed",
         "error": "",
     }
+
+
+def _record_icon_result(entry: dict, created: object) -> None:
+    """Add the files and diagnostics of one icon attempt to *entry*."""
+    entry["warnings"].extend(getattr(created, "warnings", []) or [])
+    diagnostics = getattr(created, "diagnostics", None)
+    if diagnostics is not None:
+        entry["icon_diagnostics"] = diagnostics.to_dict()
+    files = getattr(created, "files", created)
+    if isinstance(files, (list, tuple)):
+        entry["icon_files"].extend(str(path) for path in files)
+
+
+def _record_icon_error(entry: dict, exc: Exception) -> None:
+    """Keep the diagnostics of an icon failure in the run log."""
+    diagnostics = getattr(exc, "diagnostics", None)
+    if diagnostics is not None:
+        entry["icon_diagnostics"] = diagnostics.to_dict()
 
 
 def apply_plan(
@@ -142,6 +164,7 @@ def apply_plan(
         log.entries.append(entry)
         write_log(log_path, log)
         result.outcomes.append(outcome)
+        result.warnings.extend(entry.get("warnings") or [])
 
     log.finished_at = datetime.now().isoformat(timespec="seconds")
     write_log(log_path, log)
@@ -209,8 +232,9 @@ def _apply_icon(
     except Exception as exc:  # noqa: BLE001 - report, never crash the run
         entry["error"] = f"Folder icon could not be set: {exc}"
         entry["warnings"].append(entry["error"])
+        _record_icon_error(entry, exc)
         return entry, ActionOutcome(action, "failed", entry["error"])
-    entry["icon_files"] = [str(path) for path in created]
+    _record_icon_result(entry, created)
     entry["status"] = "iconed"
     return entry, ActionOutcome(action, "iconed")
 
@@ -319,9 +343,10 @@ def _apply_move(
     if settings.set_folder_icon and icon_setter is not None:
         try:
             created = icon_setter(action)
-            entry["icon_files"] = [str(path) for path in created]
+            _record_icon_result(entry, created)
         except Exception as exc:  # noqa: BLE001 - icons must never block a move
             warnings.append(f"Folder icon could not be set: {exc}")
+            _record_icon_error(entry, exc)
         show_folder = getattr(action, "show_folder", None)
         show_match = getattr(action, "show_match", None)
         if show_folder is not None and show_match is not None and show_folder != action.folder:
@@ -335,9 +360,10 @@ def _apply_move(
                     match=show_match,
                 )
                 created = icon_setter(fake)
-                entry["icon_files"].extend(str(path) for path in created)
+                _record_icon_result(entry, created)
             except Exception as exc:  # noqa: BLE001
                 warnings.append(f"Folder icon could not be set: {exc}")
+                _record_icon_error(entry, exc)
 
     entry["status"] = "moved"
     return entry, ActionOutcome(action, "moved")

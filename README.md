@@ -34,6 +34,7 @@ It is a small Windows desktop app with a GUI and a CLI. It previews every change
 - [Install](#install)
 - [Get a free TMDb API key](#get-a-free-tmdb-api-key)
 - [Quick start](#quick-start)
+- [Choosing what CineFold does](#choosing-what-cinefold-does)
 - [TV series libraries](#tv-series-libraries)
 - [How matching and review work](#how-matching-and-review-work)
 - [Folder templates](#folder-templates)
@@ -65,7 +66,8 @@ CineFold does the repetitive part while keeping you in control:
 - **Show groups.** Files are grouped by the show they belong to. A group header in the GUI shows the episode count, and **Change match** re-plans every episode of that show at once.
 - **Icon-only cleanup.** A library that is already organized gets no moves: CineFold only offers to set the missing show and season folder icons.
 - **Subtitle sidecars.** Moves subtitles that share the video's base name (`.srt`, `.ass`, `.sub`, `.vtt`) into the same folder.
-- **Poster folder icons.** Writes `folder.ico` and `desktop.ini` so Explorer shows the poster. Existing icons are left untouched.
+- **Poster folder icons.** Writes `folder.ico` and `desktop.ini` (both `IconResource` and `IconFile`) so Explorer shows the poster, verifies the attributes Windows actually kept, and leaves existing icons untouched.
+- **Action switches.** Each kind of change (move, rename, icons, subtitles, quality tag) can be switched off in Settings or with `--only`/`--no-*`; a switched-off action is never planned.
 - **Preview first.** The GUI and `cinefold preview` are read-only.
 - **Review before applying.** `READY`, `REVIEW`, `SKIP`, and `ERROR` rows make uncertainty visible instead of guessing silently.
 - **Manual match picker.** For any `READY`, `REVIEW`, or `ERROR` row, **Change match…** searches TMDb, lists up to eight results with poster, title, year, and director, and accepts a pasted TMDb movie id or link. The row is re-planned and stays unchecked until you tick it.
@@ -78,7 +80,7 @@ CineFold does the repetitive part while keeping you in control:
 
 ## Install
 
-> Prebuilt Windows builds are published on the [Releases](https://github.com/aliaghilii/cinefold/releases) page. CineFold is at `0.2.0` alpha. If the Releases page has no build yet, use [Run from source](#run-from-source).
+> Prebuilt Windows builds are published on the [Releases](https://github.com/aliaghilii/cinefold/releases) page. CineFold is at `0.3.0-dev` alpha. If the Releases page has no build yet, use [Run from source](#run-from-source).
 
 Requirements: **Windows 10 or later** and a free TMDb API key.
 
@@ -183,7 +185,7 @@ cinefold-gui
 
 Or launch **CineFold** from the Start menu.
 
-1. Open **Settings**, paste your TMDb API key, and click **Save**.
+1. Open **Settings**, paste your TMDb API key, and click **Save**. The **Actions** section decides what CineFold may plan; the default preset does everything.
 2. Choose the root folder, for example `D:\Movies` or a library such as `D:\Series`. The label next to **Include subfolders** shows the detected layout: a library with several shows, a single show, a single season, or a flat folder.
 3. Leave **Include subfolders** on for a series library; it is switched on automatically for series-looking folders and off for a flat movie folder.
 4. Click **Scan**. Nothing is moved; CineFold only reads the folder and queries TMDb.
@@ -222,6 +224,15 @@ cinefold preview "D:\Series" --no-recursive
 # Skip folder icons
 cinefold apply "D:\Movies" --yes --no-icon
 
+# Set only folder icons, change nothing else
+cinefold apply "D:\Series" --yes --only icons
+
+# Never change a file name or touch subtitles
+cinefold preview "D:\Movies" --no-rename --no-subtitles
+
+# Ask Explorer to re-read the icons under a library
+cinefold refresh-icons "D:\Movies"
+
 # Undo the newest run
 cinefold undo
 ```
@@ -237,16 +248,39 @@ cinefold undo
 | `cinefold apply "D:\Movies" --yes --include-review` | Also applies `REVIEW` rows. |
 | `cinefold apply "D:\Movies" --match "FILE=TMDB_ID"` | Uses that TMDb movie for one file; repeatable. Works with `preview` too. |
 | `cinefold apply "D:\Movies" --yes --no-icon` | Applies without setting folder icons. |
+| `cinefold apply "D:\Series" --yes --only icons` | Sets only folder icons; no moves, no renames. |
+| `cinefold preview "D:\Series" --only rename` | Renames files in place, without moving them. |
+| `cinefold apply "D:\Movies" --yes --no-rename` | Never changes a file name. |
+| `cinefold apply "D:\Movies" --yes --no-subtitles` | Leaves subtitle files where they are. |
+| `cinefold apply "D:\Movies" --yes --no-quality-tag` | Does not add a `[1080p]`-style tag to renamed files. |
+| `cinefold refresh-icons "D:\Movies"` | Asks Explorer to re-read the icons under the folder and runs `ie4uinit.exe -show`. |
 | `cinefold preview "D:\Series"` | Scans a series library, including its season folders. |
 | `cinefold preview "D:\Series" --no-recursive` | Reads only the chosen folder. |
 | `cinefold apply "D:\Series" --match-show "GROUP=TMDB_TV_ID"` | Re-plans every episode of one show group; repeatable and works with `preview`. |
 | `cinefold undo` | Undoes the newest run that has not been undone. |
 | `cinefold undo --list` | Lists recorded runs. |
 | `cinefold undo --run 20261206-101500` | Undoes a specific run. |
-| `cinefold config show` | Shows the config path, masked key, template, icon setting, and language. |
+| `cinefold config show` | Shows the config path, masked key, template, icon setting, action switches, and language. |
 | `cinefold config set-key` | Stores the TMDb API key. |
 | `cinefold config set-template "{title} ({year})"` | Changes the folder template. |
 | `cinefold config set-language fa-IR` | Uses Persian metadata where TMDb provides it. |
+
+### Choosing what CineFold does
+
+**Settings → Actions** holds six independent switches, all on by default:
+
+| Switch | What it controls |
+| --- | --- |
+| Move into organized folders | Plans `Move` rows. When off, movies are not planned, and episodes are renamed in place instead of being moved. |
+| Rename files (video + subtitles) | Changes file names to `Show - S01E01 - Title.mkv` and keeps subtitles with them. When off, original names are kept. |
+| Set folder icons | Plans `Set icon` rows and the poster icon set after a move. |
+| Move/rename subtitles with their video | Moves and renames matching subtitles. When off, subtitle files are ignored. |
+| Add quality tag to file names | Appends the resolution found in the original name, for example `Lost - S01E01 - Pilot [1080p].mkv`. |
+| Separate Movies and TV Shows | Stored for the upcoming library mode; it does not change planning yet. |
+
+A switched-off action is **not planned**: it does not appear in the preview, so it cannot be applied by accident. The presets are **Everything (recommended)**, **Only icons**, **Only rename**, and **Only move**; changing a single switch shows **Custom**. The preview table and the apply confirmation follow the switches, and the confirmation counts moves, icons, and folder renames separately.
+
+The same switches exist on the command line: `--only icons|rename|move`, `--no-rename`, `--no-icon`, `--no-subtitles`, and `--no-quality-tag`. They apply to that run only; the GUI switches are saved with the other settings.
 
 ### The Frenzy example
 
@@ -360,7 +394,7 @@ With `cinefold config set-language fa-IR`, `{title}` uses the Persian title when
 
 ### Apply is explicit
 
-The CLI moves files only with `--yes`. The GUI asks for confirmation and shows how many files will move, how many folder icons will be set, and how many folders will be renamed, including any `REVIEW` rows you ticked.
+The CLI moves files only with `--yes`. The GUI asks for confirmation and shows how many files will move (with how many subtitles), how many folder icons will be set, and how many folders will be renamed, including any `REVIEW` rows you ticked.
 
 ### Nothing is overwritten
 
@@ -374,7 +408,7 @@ A run log is written **before** the first move and updated after every file:
 %APPDATA%\CineFold\runs\20261206-101500.json
 ```
 
-The log records the source and target of every file, subtitle moves, icon files created, warnings, and failures.
+The log records the source and target of every file, subtitle moves, icon files created, icon diagnostics (drive type, filesystem, Windows version, whether the attributes were kept, icon size and frames), warnings, and failures.
 
 ### What Undo restores and removes
 
@@ -393,6 +427,23 @@ Undo is not a backup. Files you add or move after the run can prevent a clean re
 
 CineFold writes `folder.ico` and `desktop.ini` in the new movie folder and marks the folder read-only, which is how Windows applies a custom folder icon. The attribute does not make the video files read-only. Series libraries also get a poster on each existing show folder and each season folder (the season poster when TMDb has one, otherwise the show poster); those are separate **Set icon** rows that can be applied on their own. If a folder already has an icon or a `desktop.ini`, CineFold leaves it untouched. An icon failure is a warning and does not block the video move.
 
+The `desktop.ini` is ASCII-only and contains all three keys Explorer understands:
+
+```ini
+[.ShellClassInfo]
+IconResource=folder.ico,0
+IconFile=folder.ico
+IconIndex=0
+```
+
+Because the icon is referenced by its bare file name, Persian and other non-Latin folder names work: no path is written into the file. `desktop.ini` and `folder.ico` are marked hidden + system, so Explorer hides them with default settings, and the folder is marked read-only.
+
+After writing, CineFold reads the attributes back. If Windows did not keep them (common on exFAT, FAT32, and some network shares), the run does **not** fail: it records a warning with the drive type, filesystem, Windows version, icon size and frames, and whether a `desktop.ini` existed before. The same diagnostics are written to the run log for every icon attempt.
+
+**Refresh icons** in the GUI (or `cinefold refresh-icons "D:\Movies"`) asks Explorer to re-read the tree with `SHChangeNotify` and then calls the safe `ie4uinit.exe -show`. It never deletes your icon cache. **Repair icons…** re-writes `desktop.ini` and re-applies the attributes for folders CineFold iconised in earlier runs (read from the run logs); it reuses the existing `folder.ico` and never downloads posters again.
+
+To see the icon files, enable **View → Show → Hidden items** in Explorer. To remove an icon manually, delete `folder.ico` and `desktop.ini` in that folder; the read-only attribute on the folder can stay, Windows does not use it for anything else.
+
 ## FAQ
 
 ### The folder icon did not change
@@ -400,15 +451,17 @@ CineFold writes `folder.ico` and `desktop.ini` in the new movie folder and marks
 Explorer caches folder icons aggressively. Try these steps in order:
 
 1. Press `F5` in the folder, then close and reopen the Explorer window.
-2. Turn on hidden items and check that `folder.ico` and `desktop.ini` exist inside the movie folder.
-3. Rebuild the icon cache from Command Prompt:
+2. Click **Refresh icons** in the GUI, or run `cinefold refresh-icons "D:\Movies"`.
+3. Turn on hidden items and check that `folder.ico` and `desktop.ini` exist inside the movie folder. If they are there but the icon is still wrong, click **Repair icons…**.
+4. If the folder lives on a USB stick or another exFAT/FAT32 drive, copy it to an NTFS drive: hidden/system attributes and custom folder icons are only reliable on NTFS. The run log shows the drive type and filesystem that CineFold detected.
+5. Rebuild the icon cache from Command Prompt:
 
    ```bat
    ie4uinit.exe -show
    ```
 
-4. Restart Explorer: open Task Manager, find **Windows Explorer**, and click **Restart**.
-5. If the icon is still stale, clear the cache from PowerShell:
+6. Restart Explorer: open Task Manager, find **Windows Explorer**, and click **Restart**.
+7. If the icon is still stale, clear the cache from PowerShell:
 
    ```powershell
    Stop-Process -Name explorer -Force
@@ -469,7 +522,8 @@ TV series are supported: nested show and season folders, episode names, show gro
 - **Series numbering is conventional.** `S01E01` and `1x01` are understood; absolute or anime-style numbering is flagged for `REVIEW` and is not applied automatically.
 - **One root folder per run.** Each run scans one browsed folder, at most 4 levels deep and 2000 video files.
 - **Icons are all-or-nothing per folder.** A show or season folder that already has `desktop.ini` or an `.ico` is left untouched, even if its poster changed.
-- **Video names are not changed.** Only the folder name is generated from TMDb.
+- **Icons depend on the filesystem.** Hidden/system attributes and custom folder icons are reliable on NTFS; exFAT, FAT32, and network shares may ignore them. CineFold warns instead of pretending it worked.
+- **Movie names are not changed.** Only the folder name is generated from TMDb for movies; episode files are renamed when the Rename switch is on.
 - **Manual matches are not saved.** A hand-picked movie or show applies to the current scan only; there is no persistent override list yet.
 - **Subtitles are only moved.** They are not downloaded, translated, renamed, or synchronized.
 - **No subtitle matching beyond the base name.** A subtitle must have the same base name as the video.
@@ -482,7 +536,7 @@ TV series are supported: nested show and season folders, episode names, show gro
 
 ## Roadmap
 
-These are planned, not available in 0.2.0:
+These are planned, not available in 0.3.0-dev:
 
 - **Absolute and anime numbering.** Map absolute episode numbers onto TMDb seasons automatically.
 - **Saved manual matches.** Keep show and movie overrides between scans.

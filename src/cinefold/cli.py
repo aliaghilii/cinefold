@@ -16,7 +16,7 @@ from pathlib import Path
 from cinefold.appinfo import APP_DESCRIPTION, APP_NAME, APP_VERSION
 from cinefold.core.errors import CineFoldError, SettingsError, TmdbAuthError
 from cinefold.core.executor import apply_plan
-from cinefold.core.icons import make_icon_setter
+from cinefold.core.icons import make_icon_setter, refresh_icons
 from cinefold.core.library import ScanResult, scan_library
 from cinefold.core.matching import (
     apply_manual_match,
@@ -25,6 +25,7 @@ from cinefold.core.matching import (
     lookup_tv_input,
 )
 from cinefold.core.models import ActionType, PlannedAction, PlanStatus
+from cinefold.core.options import ActionOptions
 from cinefold.core.planner import build_plan, summarize
 from cinefold.core.runlog import runs_dir
 from cinefold.core.settings import Settings, mask_api_key
@@ -107,14 +108,14 @@ def _print_plan(actions: list[PlannedAction]) -> None:
             f"{action.reason}"
         )
     counts = summarize(actions)
-    icons = sum(
-        1
-        for action in actions
-        if action.action_type is ActionType.SET_ICON and action.status is PlanStatus.READY
-    )
+    ready = [action for action in actions if action.status is PlanStatus.READY]
+    moves = sum(1 for action in ready if action.action_type is ActionType.MOVE)
+    icons = sum(1 for action in ready if action.action_type is ActionType.SET_ICON)
+    renames = sum(1 for action in ready if action.action_type is ActionType.RENAME_FOLDER)
     print()
     print(
-        f"{counts['ready']} ready ({icons} icon-only), {counts['review']} need review, "
+        f"{counts['ready']} ready ({moves} move(s), {icons} icon(s), {renames} folder "
+        f"rename(s)), {counts['review']} need review, "
         f"{counts['skip']} skipped, {counts['error']} errors"
     )
 
@@ -203,6 +204,43 @@ def _apply_match_overrides(
     return updated
 
 
+def _add_option_flags(parser: argparse.ArgumentParser) -> None:
+    """Add the action switches shared by ``preview`` and ``apply``."""
+    parser.add_argument(
+        "--only",
+        choices=["icons", "rename", "move"],
+        help="do one thing only: set icons, rename in place, or only move files",
+    )
+    parser.add_argument("--no-rename", action="store_true", help="never change a file name")
+    parser.add_argument(
+        "--no-icon", action="store_true", help="do not set the poster as folder icon"
+    )
+    parser.add_argument(
+        "--no-subtitles", action="store_true", help="leave subtitle files where they are"
+    )
+    parser.add_argument(
+        "--no-quality-tag", action="store_true", help="do not add a [1080p]-style tag"
+    )
+
+
+def _apply_option_flags(settings: Settings, args: argparse.Namespace) -> Settings:
+    """Apply ``--only``/``--no-*`` to the settings' action switches."""
+    options = settings.actions
+    only = getattr(args, "only", None)
+    if only:
+        options = ActionOptions.for_preset(only)
+    for flag, switch in (
+        ("no_rename", "rename"),
+        ("no_icon", "icons"),
+        ("no_subtitles", "subtitles"),
+        ("no_quality_tag", "quality_tag"),
+    ):
+        if getattr(args, flag, False):
+            options = options.with_switch(switch, False)
+    settings.actions = options
+    return settings
+
+
 def _recursive_option(args: argparse.Namespace) -> bool | None:
     """Return True/False for --recursive/--no-recursive, or None for auto."""
     if getattr(args, "recursive", False):
@@ -213,7 +251,7 @@ def _recursive_option(args: argparse.Namespace) -> bool | None:
 
 
 def cmd_preview(args: argparse.Namespace) -> int:
-    settings = Settings.load()
+    settings = _apply_option_flags(Settings.load(), args)
     if not _require_key(settings):
         return 1
     client = _make_client(settings)
@@ -230,9 +268,7 @@ def cmd_preview(args: argparse.Namespace) -> int:
 
 
 def cmd_apply(args: argparse.Namespace) -> int:
-    settings = Settings.load()
-    if args.no_icon:
-        settings.set_folder_icon = False
+    settings = _apply_option_flags(Settings.load(), args)
     if not _require_key(settings):
         return 1
     root = Path(args.folder)
@@ -267,6 +303,8 @@ def cmd_apply(args: argparse.Namespace) -> int:
         if outcome.status == "failed":
             print(f"  FAILED {outcome.action.source.name}: {outcome.message}")
     print(f"Moved {result.moved} file(s), set {result.icons} icon(s), {result.failed} failed.")
+    if result.warnings:
+        print(f"{len(result.warnings)} warning(s) were recorded in the run log.")
     print(f"Log: {result.log_path}")
     print(f"Undo with: cinefold undo --run {result.run_id}")
     return 0 if result.failed == 0 else 1
@@ -310,6 +348,8 @@ def cmd_config(args: argparse.Namespace) -> int:
         print(f"TMDb API key:    {mask_api_key(settings.tmdb_api_key)}")
         print(f"Folder template: {settings.folder_template}")
         print(f"Folder icons:    {'on' if settings.set_folder_icon else 'off'}")
+        print(f"Actions:         {settings.actions.enabled_summary()}")
+        print(f"Actions preset:  {settings.actions.preset().label}")
         print(f"TMDb language:   {settings.language}")
         return 0
     if args.config_command == "set-key":
@@ -334,6 +374,26 @@ def cmd_config(args: argparse.Namespace) -> int:
         print(f"Saved to {path}")
         return 0
     return 1  # pragma: no cover - argparse enforces a valid subcommand
+
+
+def cmd_refresh_icons(args: argparse.Namespace) -> int:
+    folder = Path(args.folder)
+    if not folder.is_dir():
+        print(f"Folder not found: {folder}", file=sys.stderr)
+        return 1
+    try:
+        result = refresh_icons(folder)
+    except CineFoldError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"Asked Explorer to refresh {result.folders} folder(s) under {folder}. "
+        f"Shell refresh: {result.ie4uinit}."
+    )
+    for warning in result.warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
+    print("The icon cache itself was not deleted; see README.md for the manual reset.")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -368,6 +428,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="only scan this folder, never its subfolders",
     )
+    _add_option_flags(preview)
     preview.set_defaults(func=cmd_preview)
 
     apply = subparsers.add_parser("apply", help="organize files (needs --yes to move)")
@@ -377,9 +438,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--include-review",
         action="store_true",
         help="also apply matches that were flagged for review",
-    )
-    apply.add_argument(
-        "--no-icon", action="store_true", help="do not set the poster as folder icon"
     )
     apply.add_argument(
         "--match",
@@ -403,7 +461,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="only scan this folder, never its subfolders",
     )
+    _add_option_flags(apply)
     apply.set_defaults(func=cmd_apply)
+
+    refresh = subparsers.add_parser(
+        "refresh-icons", help="ask Explorer to re-read the folder icons under a folder"
+    )
+    refresh.add_argument("folder", help="library, show, or movie folder to refresh")
+    refresh.set_defaults(func=cmd_refresh_icons)
 
     undo = subparsers.add_parser("undo", help="revert the last apply run")
     undo.add_argument("--run", dest="run_id", help="run id to undo (default: the last run)")
