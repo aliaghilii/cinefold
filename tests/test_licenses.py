@@ -3,8 +3,10 @@
 CineFold is MIT. The only non-MIT/BSD/Apache runtime dependencies we
 deliberately accept are guessit (LGPL-3.0-or-later, used unmodified),
 certifi (MPL-2.0, unmodified), Pillow (MIT-CMU, unmodified) and
-customtkinter (CC0-1.0, unmodified). Adding any other license requires an
-explicit decision and an update to THIRD_PARTY_NOTICES.md.
+customtkinter (CC0-1.0, unmodified). pymediainfo is MIT and its bundled
+MediaInfo library is BSD-2-Clause; both are compatible with MIT. Adding any
+other license requires an explicit decision and an update to
+THIRD_PARTY_NOTICES.md.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ RUNTIME_PACKAGES = [
     "babelfish",
     "python-dateutil",
     "tzdata",
+    "pymediainfo",
 ]
 
 #: Packages whose license is an explicit, documented exception.
@@ -35,7 +38,7 @@ LICENSE_EXCEPTIONS = {
     "customtkinter": "Creative Commons Zero v1.0 Universal",
 }
 
-ALLOWED_BASE_LICENSES = {"MIT", "BSD-3-Clause", "Apache-2.0"}
+ALLOWED_BASE_LICENSES = {"MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0"}
 
 
 def _license_of(package: str) -> str | None:

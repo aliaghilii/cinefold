@@ -47,7 +47,13 @@ from cinefold.core.matching import (
     search_candidates,
     search_tv_candidates,
 )
-from cinefold.core.models import ActionType, PlannedAction, PlanStatus, TmdbMovie
+from cinefold.core.models import (
+    ActionType,
+    MatchTier,
+    PlannedAction,
+    PlanStatus,
+    TmdbMovie,
+)
 from cinefold.core.naming import validate_template
 from cinefold.core.options import (
     PRESET_LABELS,
@@ -58,10 +64,16 @@ from cinefold.core.options import (
     OptionsPreset,
 )
 from cinefold.core.planner import plan_folder_icons, summarize
-from cinefold.core.settings import Settings
+from cinefold.core.settings import (
+    MATCHING_STRICTNESS_LABELS,
+    MATCHING_STRICTNESS_NAMES,
+    Settings,
+    normalize_strictness,
+)
 from cinefold.core.shows import ShowGroup, group_actions
 from cinefold.core.tmdb import TmdbClient
 from cinefold.core.undo import UndoError, UndoResult, last_undoable_run
+from cinefold.gui.alternatives import AlternativesDialog
 from cinefold.gui.controller import (
     action_key,
     apply_selected,
@@ -103,7 +115,7 @@ class SettingsDialog(ctk.CTkToplevel):
     ) -> None:
         super().__init__(master)
         self.title(f"{APP_DISPLAY_NAME}: Settings")
-        self.geometry("640x760")
+        self.geometry("640x840")
         self.resizable(False, False)
         self.transient(master)
         self._on_saved = on_saved
@@ -113,6 +125,9 @@ class SettingsDialog(ctk.CTkToplevel):
             key: tk.BooleanVar(value=getattr(settings.actions, key)) for key in SWITCH_KEYS
         }
         self._preset_var = tk.StringVar(value=settings.actions.preset().label)
+        self._strictness_var = tk.StringVar(
+            value=MATCHING_STRICTNESS_LABELS[normalize_strictness(settings.matching_strictness)]
+        )
 
         body = ctk.CTkFrame(self)
         body.pack(fill="both", expand=True, padx=18, pady=16)
@@ -169,16 +184,41 @@ class SettingsDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             body,
+            text="Matching strictness",
+            anchor="w",
+            font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
+        ).grid(row=6, column=0, sticky="w", pady=(0, 4))
+        self._strictness_menu = ctk.CTkOptionMenu(
+            body,
+            values=[MATCHING_STRICTNESS_LABELS[name] for name in MATCHING_STRICTNESS_NAMES],
+            variable=self._strictness_var,
+            width=300,
+        )
+        self._strictness_menu.grid(row=6, column=1, sticky="w", padx=(12, 0), pady=(0, 4))
+        ctk.CTkLabel(
+            body,
+            text=(
+                "Cautious keeps only very confident matches; Balanced accepts good matches "
+                "with a warning; Fast checks more rows and warns about them."
+            ),
+            wraplength=560,
+            justify="left",
+            text_color="#9aa4b2",
+            anchor="w",
+        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(0, 10))
+
+        ctk.CTkLabel(
+            body,
             text="Actions",
             anchor="w",
             font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"),
-        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(0, 6))
         ctk.CTkLabel(
             body,
             text="Preset",
             anchor="w",
             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
-        ).grid(row=7, column=0, sticky="w", pady=(0, 4))
+        ).grid(row=9, column=0, sticky="w", pady=(0, 4))
         presets = [PRESET_LABELS[name] for name in PRESET_NAMES]
         presets.append(PRESET_LABELS[OptionsPreset.CUSTOM.value])
         self._preset_menu = ctk.CTkOptionMenu(
@@ -188,10 +228,10 @@ class SettingsDialog(ctk.CTkToplevel):
             width=240,
             command=self._preset_chosen,
         )
-        self._preset_menu.grid(row=7, column=1, sticky="w", padx=(12, 0), pady=(0, 6))
+        self._preset_menu.grid(row=9, column=1, sticky="w", padx=(12, 0), pady=(0, 6))
 
         actions_frame = ctk.CTkFrame(body, fg_color="#25272b")
-        actions_frame.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        actions_frame.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(0, 6))
         for index, key in enumerate(SWITCH_KEYS):
             checkbox = ctk.CTkCheckBox(
                 actions_frame,
@@ -203,7 +243,7 @@ class SettingsDialog(ctk.CTkToplevel):
                 # Stored now so the setting survives; the library phase uses it.
                 checkbox.configure(state="disabled")
             checkbox.grid(row=index, column=0, sticky="w", padx=14, pady=4)
-        body.grid_rowconfigure(8, weight=1)
+        body.grid_rowconfigure(10, weight=1)
 
         ctk.CTkLabel(
             body,
@@ -215,14 +255,14 @@ class SettingsDialog(ctk.CTkToplevel):
             justify="left",
             text_color="#9aa4b2",
             anchor="w",
-        ).grid(row=9, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        ).grid(row=11, column=0, columnspan=2, sticky="w", pady=(0, 8))
 
         ctk.CTkLabel(
             body,
             text=f"Saved in {Settings.default_path()}",
             text_color="#9aa4b2",
             anchor="w",
-        ).grid(row=10, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ).grid(row=12, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         buttons = ctk.CTkFrame(self, fg_color="transparent")
         buttons.pack(fill="x", padx=18, pady=(0, 16))
@@ -285,6 +325,11 @@ class SettingsDialog(ctk.CTkToplevel):
             folder_template=template,
             language=language,
             actions=self._current_options(),
+            matching_strictness=normalize_strictness(
+                {label: name for name, label in MATCHING_STRICTNESS_LABELS.items()}.get(
+                    self._strictness_var.get(), "balanced"
+                )
+            ),
         )
         try:
             path = candidate.save()
@@ -397,6 +442,7 @@ class CineFoldWindow(ctk.CTk):
         self._events: queue.Queue[tuple] = queue.Queue()
         self._cancel_event = threading.Event()
         self._scanning = False
+        self._warnings_only = False
         self._applying = False
         self._undoing = False
         self._undo_available = False
@@ -549,6 +595,26 @@ class CineFoldWindow(ctk.CTk):
             command=self.change_match,
         )
         self.match_button.pack(side="left", padx=(8, 0))
+        self.alternatives_button = ctk.CTkButton(
+            toolbar,
+            text="Alternatives (0)",
+            width=130,
+            fg_color="#3a3d42",
+            hover_color="#484c53",
+            state="disabled",
+            command=self.show_alternatives,
+        )
+        self.alternatives_button.pack(side="left", padx=(8, 0))
+        self.warnings_button = ctk.CTkButton(
+            toolbar,
+            text="Warnings (0)",
+            width=120,
+            fg_color="#3a3d42",
+            hover_color="#484c53",
+            state="disabled",
+            command=self.toggle_warnings_filter,
+        )
+        self.warnings_button.pack(side="left", padx=(8, 0))
         self.selection_label = ctk.CTkLabel(
             toolbar, text="Nothing selected", font=self._fonts["body"], anchor="w"
         )
@@ -843,6 +909,8 @@ class CineFoldWindow(ctk.CTk):
             self._groups[group.key] = group
         placed: set[str] = set()
         for action in self.actions:
+            if self._warnings_only and not action.warnings:
+                continue
             key = action_key(action)
             group_key = action.identity if action.identity in self._groups else ""
             if group_key and group_key not in placed:
@@ -861,6 +929,32 @@ class CineFoldWindow(ctk.CTk):
                 self._group_rows.setdefault(group_key, []).append(key)
         self._refresh_group_headers()
         self._update_selection_label()
+        warning_count = self._warning_count()
+        self.warnings_button.configure(
+            text=f"Warnings ({warning_count})",
+            state="normal" if warning_count else "disabled",
+        )
+        if self._warnings_only:
+            self.warnings_button.configure(fg_color="#2f5d8a", hover_color="#3a6f9e")
+        else:
+            self.warnings_button.configure(fg_color="#3a3d42", hover_color="#484c53")
+
+    def _warning_count(self) -> int:
+        return sum(1 for action in self.actions if action.warnings)
+
+    def toggle_warnings_filter(self) -> None:
+        """Show only rows that carry a match warning, or show the whole plan."""
+        if self._busy:
+            return
+        self._warnings_only = not self._warnings_only
+        self._fill_table()
+        if self._warnings_only:
+            self._set_status(
+                f"Showing only the {self._warning_count()} row(s) with a match warning. "
+                "Press Warnings again to show every row."
+            )
+        else:
+            self._set_status("Showing every planned row again.")
 
     def _insert_group_header(self, group: ShowGroup) -> str:
         """Insert the show header row that anchors a group of episodes."""
@@ -906,6 +1000,8 @@ class CineFoldWindow(ctk.CTk):
         key = action_key(action)
         check = self._check_mark(action)
         note = action.reason
+        if action.tier is MatchTier.MEDIUM:
+            note = f"⚠ {note}" if note else "⚠ Check this match before applying."
         if action.status == PlanStatus.REVIEW and key in self.approved:
             note = f"{note} Approved when you apply."
         if action.action_type is not ActionType.MOVE:
@@ -1031,6 +1127,87 @@ class CineFoldWindow(ctk.CTk):
                 if group.label == action.show_label:
                     return group
         return None
+
+    def _focused_candidates(self) -> tuple[list[dict], str]:
+        """Return the candidates for the focused group or row and its mode."""
+        group = self._focused_group()
+        action = self._focused_action()
+        if group is None and action is not None:
+            group = self._group_for_action(action)
+        if group is not None:
+            for item in group.actions:
+                if item.candidates:
+                    return list(item.candidates), "tv"
+            return [], "tv"
+        if action is not None and action.candidates:
+            return list(action.candidates), "movie"
+        return [], "movie"
+
+    def _candidate_movie(self, candidate: dict) -> TmdbMovie | None:
+        """Build a TMDb record from one stored alternatives entry."""
+        try:
+            tmdb_id = int(candidate.get("tmdb_id") or 0)
+        except (TypeError, ValueError):
+            return None
+        title = str(candidate.get("title") or "").strip()
+        if tmdb_id <= 0 or not title:
+            return None
+        return TmdbMovie(
+            tmdb_id=tmdb_id,
+            title=title,
+            original_title=None,
+            year=candidate.get("year"),
+            poster_path=candidate.get("poster_path"),
+            countries=tuple(candidate.get("countries") or ()),
+        )
+
+    def show_alternatives(self) -> None:
+        """Open the one-click picker for the focused row or show group."""
+        if self._busy:
+            return
+        group = self._focused_group()
+        action = self._focused_action()
+        if group is None and action is not None:
+            group = self._group_for_action(action)
+        candidates, mode = self._focused_candidates()
+        if not candidates:
+            messagebox.showinfo(
+                APP_DISPLAY_NAME,
+                "This row has no stored alternatives yet. Run a scan first; the planner "
+                "keeps the top TMDb candidates for every row it matched.",
+                parent=self,
+            )
+            return
+        if group is not None:
+            label = f"{group.label} ({group.episode_count} episode(s))"
+        elif action is not None:
+            label = action.source.name
+        else:
+            messagebox.showinfo(
+                APP_DISPLAY_NAME, "Select a row or a show header first.", parent=self
+            )
+            return
+
+        def choose(candidate: dict) -> None:
+            movie = self._candidate_movie(candidate)
+            if movie is None:
+                messagebox.showerror(
+                    APP_DISPLAY_NAME, "That alternative is missing its TMDb id.", parent=self
+                )
+                return
+            if group is not None:
+                self._manual_show_chosen(group.key, movie)
+            elif action is not None:
+                self._manual_match_chosen(action, movie, candidate.get("director"))
+
+        dialog = AlternativesDialog(
+            self,
+            candidates=candidates,
+            title=label,
+            mode=mode,
+            on_choose=choose,
+        )
+        dialog.after(200, dialog.focus_set)
 
     def _can_change_match(self) -> bool:
         if self._focused_group() is not None:
@@ -1245,6 +1422,13 @@ class CineFoldWindow(ctk.CTk):
             )
             return
         moves, icons, renames, subtitles = self._selected_kinds()
+        warned = sum(
+            1
+            for action in self.actions
+            if action_key(action) in self.selected
+            and action.status in (PlanStatus.READY, PlanStatus.REVIEW)
+            and action.warnings
+        )
         summary = []
         if moves:
             move_text = f"move {moves} file(s)"
@@ -1260,6 +1444,11 @@ class CineFoldWindow(ctk.CTk):
             lines += [
                 f"{reviewed} flagged match(es) will be approved and applied "
                 "because you ticked them.",
+                "",
+            ]
+        if warned:
+            lines += [
+                f"{warned} checked item(s) carry a match warning (see the note column).",
                 "",
             ]
         if icons:
@@ -1590,6 +1779,11 @@ class CineFoldWindow(ctk.CTk):
         self.clear_button.configure(state="disabled" if busy else "normal")
         self.match_button.configure(
             state="normal" if not busy and self._can_change_match() else "disabled"
+        )
+        candidates, _mode = self._focused_candidates()
+        self.alternatives_button.configure(
+            text=f"Alternatives ({len(candidates)})",
+            state="normal" if not busy and candidates else "disabled",
         )
         self.cancel_button.configure(
             state="normal" if self._scanning and not self._cancel_event.is_set() else "disabled"

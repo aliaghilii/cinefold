@@ -39,6 +39,7 @@ def test_ready_action(tmp_path: Path, settings: Settings) -> None:
 
 
 def test_low_confidence_match_needs_review(tmp_path: Path, settings: Settings) -> None:
+    settings.matching_strictness = "cautious"
     folder = tmp_path / "movies"
     folder.mkdir()
     video = write_media(folder, FRENZY)
@@ -49,6 +50,7 @@ def test_low_confidence_match_needs_review(tmp_path: Path, settings: Settings) -
 
 
 def test_ambiguous_match_needs_review(tmp_path: Path, settings: Settings) -> None:
+    settings.matching_strictness = "cautious"
     folder = tmp_path / "movies"
     folder.mkdir()
     video = write_media(folder, FRENZY)
@@ -80,6 +82,7 @@ def test_missing_director_is_fine_without_director_placeholder(tmp_path: Path) -
 
 
 def test_year_mismatch_needs_review(tmp_path: Path, settings: Settings) -> None:
+    settings.matching_strictness = "cautious"
     folder = tmp_path / "movies"
     folder.mkdir()
     video = write_media(folder, "Spider-Man.2002.1080p.mkv")

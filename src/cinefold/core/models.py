@@ -24,6 +24,28 @@ class MediaKind(StrEnum):
     EPISODE = "episode"
 
 
+class MatchTier(StrEnum):
+    """How sure CineFold is about a match.
+
+    ``HIGH`` rows are checked with no warning, ``MEDIUM`` rows are checked but
+    carry a short human-readable warning, and ``LOW`` rows stay unchecked and
+    are planned as ``REVIEW``.
+    """
+
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+    @property
+    def label(self) -> str:
+        """Return the short label shown next to a row."""
+        return {
+            MatchTier.HIGH: "High confidence",
+            MatchTier.MEDIUM: "Warning",
+            MatchTier.LOW: "Needs review",
+        }[self]
+
+
 class ActionType(StrEnum):
     """What a plan item does when applied."""
 
@@ -103,6 +125,12 @@ class TmdbMovie:
     year: int | None
     poster_path: str | None
     vote_average: float | None = None
+    #: Runtime in minutes from the TMDb details endpoint, when loaded.
+    runtime: int | None = None
+    #: Origin/production countries (two-letter codes) from TMDb details.
+    countries: tuple[str, ...] = ()
+    #: Alternative titles from TMDb, used when the file name is another language.
+    alternative_titles: tuple[str, ...] = ()
 
 
 # Aliases used for TV shows so callers can name them either way.
@@ -120,6 +148,8 @@ class TmdbShow:
     countries: tuple[str, ...] = ()
     #: Number of seasons TMDb lists for the show, when known.
     seasons: int | None = None
+    #: Alternative titles, used when the file name is in another language.
+    alternative_titles: tuple[str, ...] = ()
 
 
 TmdbSeries = TmdbShow
@@ -203,6 +233,10 @@ class PlannedAction:
     show_label: str = ""
     #: TMDb candidates listed on an ambiguous row so the user can pick quickly.
     candidates: list[dict[str, Any]] = field(default_factory=list)
+    #: Match confidence tier; LOW items are always planned as REVIEW.
+    tier: MatchTier = MatchTier.LOW
+    #: Short reasons a HIGH match was downgraded to MEDIUM.
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def source(self) -> Path:
@@ -227,6 +261,8 @@ class PlannedAction:
             "identity": self.identity,
             "show_label": self.show_label,
             "candidates": list(self.candidates),
+            "tier": self.tier.value,
+            "warnings": list(self.warnings),
         }
 
 

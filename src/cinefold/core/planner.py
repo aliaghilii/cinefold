@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Protocol
@@ -24,6 +24,7 @@ from cinefold.core.errors import TmdbAuthError, TmdbError
 from cinefold.core.library import season_number_from_name
 from cinefold.core.models import (
     ActionType,
+    MatchTier,
     MediaFile,
     MediaKind,
     MovieMatch,
@@ -41,13 +42,31 @@ from cinefold.core.naming import (
 )
 from cinefold.core.options import ActionOptions
 from cinefold.core.paths import find_sidecars, path_exists
-from cinefold.core.settings import Settings
-from cinefold.core.shows import AMBIGUITY_MARGIN, identity_for_media, resolve_show
+from cinefold.core.settings import Settings, normalize_strictness
+from cinefold.core.shows import (
+    AMBIGUITY_MARGIN,
+    identity_for_media,
+    normalize_country,
+    resolve_show,
+)
 
-#: Minimum score for a TMDb match to be applied without review.
+#: Minimum score for a TMDb match to be applied without review under Cautious.
 ACCEPT_SCORE = 0.85
 #: Parsed names below this confidence are always reviewed by hand.
 MIN_PARSE_CONFIDENCE = 0.5
+
+#: ``strictness -> (HIGH threshold, MEDIUM threshold)``.
+#: Cautious keeps today's behaviour: only scores at or above 0.85 are accepted.
+MATCH_THRESHOLDS: dict[str, tuple[float, float]] = {
+    "cautious": (ACCEPT_SCORE, ACCEPT_SCORE),
+    "balanced": (0.78, 0.62),
+    "fast": (0.62, 0.42),
+}
+#: How many top candidates get TMDb details (runtime, countries, alt titles).
+DETAIL_CANDIDATE_LIMIT = 5
+#: Runtime counts as a match within the larger of 8 minutes or 10%.
+RUNTIME_TOLERANCE_MINUTES = 8
+RUNTIME_TOLERANCE_RATIO = 0.10
 
 _PUNCTUATION = re.compile(r"[^\w\s]", re.UNICODE)
 _SPACES = re.compile(r"\s+")
@@ -79,6 +98,9 @@ class _Resolution:
     score: float = 0.0
     ambiguous: bool = False
     reason: str = ""
+    tier: MatchTier = MatchTier.LOW
+    warnings: list[str] | None = None
+    candidates: list[dict[str, Any]] | None = None
 
 
 def _normalize(text: str) -> str:
@@ -98,44 +120,274 @@ def _similarity(left: str, right: str) -> float:
     return SequenceMatcher(None, first, second).ratio()
 
 
-def _score_candidate(title: str, year: int | None, movie: TmdbMovie) -> float:
-    """Score how well *movie* matches a parsed title and year (0..1)."""
-    score = _similarity(title, movie.title)
-    if movie.original_title:
-        score = max(score, _similarity(title, movie.original_title))
+def runtime_matches(duration: int, runtime: int) -> bool:
+    """Return True when two runtimes agree within the matching tolerance."""
+    tolerance = max(RUNTIME_TOLERANCE_MINUTES, round(runtime * RUNTIME_TOLERANCE_RATIO))
+    return abs(runtime - duration) <= tolerance
+
+
+def _score_candidate(
+    title: str,
+    year: int | None,
+    movie: TmdbMovie,
+    *,
+    country: str | None = None,
+    duration: int | None = None,
+) -> float:
+    """Score how well *movie* matches a parsed title and the available hints.
+
+    Title similarity is the base. A year match dominates a title collision,
+    while runtime and country are soft signals: they help break a tie and can
+    lower a score, but they never filter a candidate out.
+    """
+    candidates = [movie.title, movie.original_title, *movie.alternative_titles]
+    score = max((_similarity(title, value) for value in candidates if value), default=0.0)
     if year is not None and movie.year is not None:
         if movie.year == year:
-            score += 0.15
+            score += 0.20
         elif str(year) in movie.title:
             # "2001 A Space Odyssey": the number is part of the title.
             score += 0.05
         elif abs(movie.year - year) <= 1:
             score += 0.05
         else:
-            score -= 0.25
+            score -= 0.35
+    hint = normalize_country(country)
+    if hint and movie.countries:
+        score += 0.10 if hint in movie.countries else -0.08
+    if duration is not None and movie.runtime:
+        score += 0.08 if runtime_matches(duration, movie.runtime) else -0.08
     return max(0.0, min(1.0, score))
 
 
-def _resolve(media: MediaFile, tmdb: TmdbLookup) -> _Resolution:
+def thresholds_for(settings: Settings) -> tuple[float, float]:
+    """Return the ``(HIGH, MEDIUM)`` score thresholds for *settings*."""
+    name = normalize_strictness(getattr(settings, "matching_strictness", "balanced"))
+    return MATCH_THRESHOLDS[name]
+
+
+def _tier_for(
+    score: float,
+    *,
+    ambiguous: bool,
+    parse_confidence: float,
+    warnings: list[str],
+    settings: Settings,
+) -> MatchTier:
+    """Map a score and its warnings to a confidence tier."""
+    high, medium = thresholds_for(settings)
+    if ambiguous or parse_confidence < MIN_PARSE_CONFIDENCE or score < medium:
+        return MatchTier.LOW
+    if warnings or score < high:
+        return MatchTier.MEDIUM
+    return MatchTier.HIGH
+
+
+def _context_year(media: MediaFile) -> int | None:
+    """Return the year from the file name or the folder that holds it."""
+    if media.parsed.year is not None:
+        return media.parsed.year
+    folder = media.path.parent
+    library_root = media.library_root
+    if library_root is None or folder == library_root:
+        # Without a known scan root, a parent folder name is not a safe year hint.
+        return None
+    from cinefold.core.library import folder_hint
+
+    _, hint_year = folder_hint(folder)
+    return hint_year
+
+
+def _probe_duration(media: MediaFile) -> int | None:
+    """Read the file's duration, returning None when it is unknown."""
+    from cinefold.core.media_probe import probe_duration_minutes
+
+    try:
+        return probe_duration_minutes(media.path)
+    except Exception:  # noqa: BLE001 - a probe must never break planning
+        return None
+
+
+def _detail_cache(tmdb: TmdbLookup) -> dict[int, TmdbMovie]:
+    """Return a per-client cache of enriched TMDb movie records."""
+    cache = getattr(tmdb, "_cinefold_movie_detail_cache", None)
+    if not isinstance(cache, dict):
+        cache = {}
+        import contextlib
+
+        with contextlib.suppress(Exception):
+            tmdb._cinefold_movie_detail_cache = cache
+    return cache
+
+
+def _enrich_movie(tmdb: TmdbLookup, movie: TmdbMovie) -> TmdbMovie:
+    """Load runtime, countries and alternative titles for one candidate.
+
+    Only the top few candidates are enriched, and every failure (auth aside)
+    silently falls back to the search record. Alternative titles are requested
+    lazily and cached with the same client.
+    """
+    cache = _detail_cache(tmdb)
+    if movie.tmdb_id in cache:
+        return cache[movie.tmdb_id]
+
+    detail = movie
+    get_movie = getattr(tmdb, "get_movie", None)
+    if callable(get_movie):
+        try:
+            detail = get_movie(movie.tmdb_id)
+        except TmdbAuthError:
+            raise
+        except TmdbError:
+            detail = movie
+
+    titles: tuple[str, ...] = detail.alternative_titles or movie.alternative_titles
+
+    enriched = replace(
+        movie,
+        title=detail.title or movie.title,
+        original_title=detail.original_title or movie.original_title,
+        year=detail.year if detail.year is not None else movie.year,
+        poster_path=detail.poster_path or movie.poster_path,
+        runtime=detail.runtime or movie.runtime,
+        countries=detail.countries or movie.countries,
+        alternative_titles=titles,
+    )
+    cache[movie.tmdb_id] = enriched
+    return enriched
+
+
+def _hint_key(
+    movie: TmdbMovie,
+    year: int | None,
+    country: str | None,
+    duration: int | None,
+) -> tuple[int, ...]:
+    """Return a tie-breaking key so saturated scores still prefer the right film.
+
+    Two remakes can both score 1.0; the year, runtime and country hits decide
+    which one is actually picked, and rows with identical hints stay ambiguous.
+    """
+    year_hit = year is not None and movie.year == year
+    year_near = year is not None and movie.year is not None and abs(movie.year - year) <= 1
+    runtime_hit = (
+        duration is not None
+        and movie.runtime is not None
+        and runtime_matches(duration, movie.runtime)
+    )
+    runtime_miss = (
+        duration is not None
+        and movie.runtime is not None
+        and not runtime_matches(duration, movie.runtime)
+    )
+    hint = normalize_country(country)
+    country_hit = bool(hint and movie.countries and hint in movie.countries)
+    country_miss = bool(hint and movie.countries and hint not in movie.countries)
+    return (
+        int(year_hit),
+        int(year_near),
+        int(runtime_hit),
+        int(country_hit),
+        int(not runtime_miss),
+        int(not country_miss),
+    )
+
+
+def _candidate_dict(
+    movie: TmdbMovie,
+    *,
+    score: float,
+    director: str | None = None,
+) -> dict[str, Any]:
+    """Return the JSON-ready candidate the alternatives picker shows."""
+    return {
+        "tmdb_id": movie.tmdb_id,
+        "title": movie.title,
+        "year": movie.year,
+        "director": director,
+        "countries": list(movie.countries),
+        "runtime": movie.runtime,
+        "seasons": None,
+        "poster_path": movie.poster_path,
+        "score": round(score, 3),
+    }
+
+
+def _same_title(movie: TmdbMovie, wanted: str) -> bool:
+    target = _normalize(wanted)
+    if not target:
+        return False
+    titles = [movie.title, movie.original_title, *movie.alternative_titles]
+    return any(_normalize(value) == target for value in titles if value)
+
+
+def _resolve(media: MediaFile, tmdb: TmdbLookup, settings: Settings) -> _Resolution:
     parsed = media.parsed
-    candidates = tmdb.search_movies(parsed.title, parsed.year)
-    if not candidates and parsed.year is not None:
+    year = _context_year(media)
+    # Only read the duration when the name has no year: that is the case runtime
+    # was added for, and it keeps a scan from opening every file needlessly.
+    duration = _probe_duration(media) if year is None else None
+
+    candidates = tmdb.search_movies(parsed.title, year)
+    if not candidates and year is not None:
         candidates = tmdb.search_movies(parsed.title)
     if not candidates:
         return _Resolution(reason="No TMDb match was found.")
 
-    ranked = sorted(
-        ((_score_candidate(parsed.title, parsed.year, movie), movie) for movie in candidates),
-        key=lambda pair: pair[0],
+    seen: set[int] = set()
+    unique: list[TmdbMovie] = []
+    for movie in candidates:
+        if movie.tmdb_id in seen:
+            continue
+        seen.add(movie.tmdb_id)
+        unique.append(movie)
+
+    initial = sorted(
+        (
+            (
+                _score_candidate(
+                    parsed.title, year, movie, country=parsed.country, duration=duration
+                ),
+                _hint_key(movie, year, parsed.country, duration),
+                movie,
+            )
+            for movie in unique
+        ),
+        key=lambda item: (item[0], item[1]),
         reverse=True,
     )
-    best_score, best_movie = ranked[0]
+
+    # Load details only for the few candidates that could still win.
+    enriched: list[tuple[float, tuple[int, ...], TmdbMovie]] = []
+    for _score, _hint, movie in initial[:DETAIL_CANDIDATE_LIMIT]:
+        detailed = _enrich_movie(tmdb, movie)
+        enriched.append(
+            (
+                _score_candidate(
+                    parsed.title,
+                    year,
+                    detailed,
+                    country=parsed.country,
+                    duration=duration,
+                ),
+                _hint_key(detailed, year, parsed.country, duration),
+                detailed,
+            )
+        )
+    ranked = sorted(
+        enriched + initial[DETAIL_CANDIDATE_LIMIT:],
+        key=lambda item: (item[0], item[1]),
+        reverse=True,
+    )
+
+    best_score, best_hint, best_movie = ranked[0]
     ambiguous = False
     reason = ""
     if len(ranked) > 1:
-        runner_score, runner_movie = ranked[1]
+        runner_score, runner_hint, runner_movie = ranked[1]
         if (
             best_score - runner_score < AMBIGUITY_MARGIN
+            and best_hint == runner_hint
             and runner_movie.tmdb_id != best_movie.tmdb_id
         ):
             ambiguous = True
@@ -146,6 +398,47 @@ def _resolve(media: MediaFile, tmdb: TmdbLookup) -> _Resolution:
                 f"{best_movie.title} ({best_year}) and {runner_movie.title} ({runner_year})."
             )
 
+    warnings: list[str] = []
+    collisions = [movie for _score, _hint, movie in ranked if _same_title(movie, parsed.title)]
+    if len(collisions) > 1:
+        basis: list[str] = []
+        if year is not None and best_movie.year == year:
+            basis.append("year")
+        if (
+            duration is not None
+            and best_movie.runtime is not None
+            and runtime_matches(duration, best_movie.runtime)
+        ):
+            basis.append("runtime")
+        if not basis:
+            basis.append("the closest title match")
+        years = ", ".join(str(movie.year or "?") for movie in collisions[:5])
+        warnings.append(
+            f"{len(collisions)} films named '{best_movie.title}' ({years}); "
+            f"picked {best_movie.year or '?'} by {' and '.join(basis)}."
+        )
+    if year is not None and best_movie.year is not None and best_movie.year != year:
+        warnings.append(f"The name or folder says {year}, but TMDb matched {best_movie.year}.")
+    if duration is not None:
+        if best_movie.runtime is None:
+            warnings.append("The file's runtime could not be compared because TMDb has no runtime.")
+        elif runtime_matches(duration, best_movie.runtime):
+            if year is None:
+                warnings.append(
+                    f"No year in the name; picked {best_movie.year or '?'} because the "
+                    f"{duration}-minute runtime matches TMDb ({best_movie.runtime} min)."
+                )
+        else:
+            warnings.append(
+                f"The file runs {duration} minutes but TMDb's match runs "
+                f"{best_movie.runtime} minutes."
+            )
+    hint = normalize_country(parsed.country)
+    if hint and best_movie.countries and hint not in best_movie.countries:
+        warnings.append(f"The name hints {hint}, but TMDb lists {', '.join(best_movie.countries)}.")
+    if year is None and duration is None and len(ranked) > 1:
+        warnings.append("No year or runtime was available; the closest title match was picked.")
+
     director: str | None = None
     try:
         director = tmdb.get_director(best_movie.tmdb_id)
@@ -154,12 +447,39 @@ def _resolve(media: MediaFile, tmdb: TmdbLookup) -> _Resolution:
     except TmdbError:
         director = None
 
+    tier = _tier_for(
+        best_score,
+        ambiguous=ambiguous,
+        parse_confidence=parsed.confidence,
+        warnings=warnings,
+        settings=settings,
+    )
+    if ambiguous:
+        low_reason = reason
+    elif parsed.confidence < MIN_PARSE_CONFIDENCE:
+        low_reason = "The file name is hard to parse; check the match before applying."
+    elif tier is MatchTier.LOW:
+        low_reason = f"Low TMDb confidence ({best_score:.2f}); check the match before applying."
+    else:
+        low_reason = "; ".join(warnings) or "Check the match before applying."
+
+    listed = [
+        _candidate_dict(
+            movie,
+            score=score,
+            director=director if movie.tmdb_id == best_movie.tmdb_id else None,
+        )
+        for score, _hint, movie in ranked[:DETAIL_CANDIDATE_LIMIT]
+    ]
     return _Resolution(
         movie=best_movie,
         director=director,
         score=best_score,
         ambiguous=ambiguous,
-        reason=reason,
+        reason=low_reason,
+        tier=tier,
+        warnings=warnings,
+        candidates=listed,
     )
 
 
@@ -236,7 +556,7 @@ def plan_file(media: MediaFile, settings: Settings, tmdb: TmdbLookup) -> Planned
         )
 
     try:
-        resolution = _resolve(media, tmdb)
+        resolution = _resolve(media, tmdb, settings)
     except TmdbAuthError:
         raise
     except TmdbError as exc:
@@ -287,25 +607,24 @@ def plan_file(media: MediaFile, settings: Settings, tmdb: TmdbLookup) -> Planned
         status=PlanStatus.READY,
         match=match,
         sidecars=sidecars,
+        candidates=list(resolution.candidates or []),
+        tier=resolution.tier,
+        warnings=list(resolution.warnings or []),
     )
 
     if folder_name in ("", "Untitled"):
         action.status = PlanStatus.ERROR
+        action.tier = MatchTier.LOW
         action.reason = "The folder name template produced an empty name."
-    elif parsed.confidence < MIN_PARSE_CONFIDENCE:
-        action.status = PlanStatus.REVIEW
-        action.reason = "The file name is hard to parse; check the match before applying."
-    elif resolution.ambiguous:
+    elif action.tier is MatchTier.LOW:
         action.status = PlanStatus.REVIEW
         action.reason = resolution.reason
-    elif resolution.score < ACCEPT_SCORE:
-        action.status = PlanStatus.REVIEW
-        action.reason = (
-            f"Low TMDb confidence ({resolution.score:.2f}); check the match before applying."
-        )
     elif "{director}" in settings.folder_template and not match.director:
         action.status = PlanStatus.REVIEW
+        action.tier = MatchTier.LOW
         action.reason = "TMDb has no director for this movie; the folder name is incomplete."
+    elif action.warnings:
+        action.reason = "; ".join(action.warnings)
 
     return mark_collision(action)
 
@@ -417,6 +736,7 @@ def build_episode_action(
     score: float = 1.0,
     ambiguous: bool = False,
     reason: str = "",
+    warnings: list[str] | None = None,
     candidates: list[dict[str, Any]] | None = None,
     manual: bool = False,
     manual_reason: str = "",
@@ -560,22 +880,36 @@ def build_episode_action(
         show_label=identity.label,
         candidates=list(candidates or []),
         manual=manual,
+        warnings=list(warnings or []),
     )
     action.show_folder = show_folder
 
+    if manual:
+        action.tier = MatchTier.HIGH
+        action.warnings = []
+        action.reason = manual_reason
+    else:
+        action.tier = _tier_for(
+            score,
+            ambiguous=ambiguous,
+            parse_confidence=parsed.confidence,
+            warnings=action.warnings,
+            settings=settings,
+        )
     if options.move and show_folder_name in ("", "Untitled"):
         action.status = PlanStatus.ERROR
+        action.tier = MatchTier.LOW
         action.reason = "The folder name template produced an empty name."
-    elif not manual:
+    elif action.tier is MatchTier.LOW:
+        action.status = PlanStatus.REVIEW
         if parsed.confidence < MIN_PARSE_CONFIDENCE:
-            action.status = PlanStatus.REVIEW
             action.reason = "The file name is hard to parse; check the match before applying."
         elif ambiguous:
-            action.status = PlanStatus.REVIEW
             action.reason = reason or "Several TMDb shows are equally plausible."
-        elif score < ACCEPT_SCORE:
-            action.status = PlanStatus.REVIEW
+        elif not action.reason:
             action.reason = f"Low TMDb confidence ({score:.2f}); check the match before applying."
+    elif action.warnings:
+        action.reason = "; ".join(action.warnings)
 
     return mark_collision(action)
 
@@ -683,6 +1017,7 @@ def _plan_episode(media, settings, tmdb, parsed, root, sidecars) -> PlannedActio
         score=resolution.score,
         ambiguous=resolution.ambiguous,
         reason=resolution.reason,
+        warnings=getattr(resolution, "warnings", None),
         candidates=resolution.candidates,
     )
 
@@ -760,6 +1095,7 @@ def _icon_action(
         match=match,
         action_type=ActionType.SET_ICON,
         show_label=show_label,
+        tier=MatchTier.HIGH,
     )
 
 
@@ -905,6 +1241,7 @@ def plan_folder_renames(actions: list[PlannedAction], settings: Settings) -> lis
                 match=show_match,
                 action_type=ActionType.RENAME_FOLDER,
                 show_label=action.show_label,
+                tier=MatchTier.HIGH,
             )
         )
     return items
