@@ -78,6 +78,12 @@ class Settings:
     season_folder_template: str = "Season {season}"
     season_folder_format: str = "Season {season}"
     matching_strictness: str = "balanced"
+    # Phase C: file-name templates and the separate Movies/TV roots.
+    file_template: str = "{title} ({year}) [{quality}]{ext}"
+    episode_file_template: str = "{show} - S{season}E{episode} - {episode_title} [{quality}]{ext}"
+    movies_folder_name: str = "Movies"
+    tv_folder_name: str = "TV Shows"
+    separate_root: str = ""
 
     @property
     def set_folder_icon(self) -> bool:
@@ -144,6 +150,26 @@ class Settings:
         if isinstance(language, str) and language.strip():
             settings.language = language.strip()
         settings.matching_strictness = normalize_strictness(raw.get("matching_strictness"))
+        for key in (
+            "file_template",
+            "episode_file_template",
+            "movies_folder_name",
+            "tv_folder_name",
+            "separate_root",
+        ):
+            value = raw.get(key)
+            if isinstance(value, str):
+                setattr(settings, key, value.strip())
+        if not settings.movies_folder_name:
+            settings.movies_folder_name = "Movies"
+        if not settings.tv_folder_name:
+            settings.tv_folder_name = "TV Shows"
+        if not settings.file_template.strip():
+            settings.file_template = "{title} ({year}) [{quality}]{ext}"
+        if not settings.episode_file_template.strip():
+            settings.episode_file_template = (
+                "{show} - S{season}E{episode} - {episode_title} [{quality}]{ext}"
+            )
         return settings
 
     @staticmethod

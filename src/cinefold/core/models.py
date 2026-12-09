@@ -237,6 +237,17 @@ class PlannedAction:
     tier: MatchTier = MatchTier.LOW
     #: Short reasons a HIGH match was downgraded to MEDIUM.
     warnings: list[str] = field(default_factory=list)
+    # Phase C: folder-as-unit and subtitle placement.
+    #: Source folder that moves as one unit with this video, when detected.
+    unit_folder: Path | None = None
+    #: Extra files inside *unit_folder* that travel with the video untouched.
+    unit_extras: list[Path] = field(default_factory=list)
+    #: Final names (inside *folder*) for the subtitle files in *sidecars*.
+    sidecar_target_names: list[str] = field(default_factory=list)
+    #: Subtitles that could not be paired; they stay in place and are reported.
+    unmatched_subtitles: list[Path] = field(default_factory=list)
+    #: True when an already organized item would be reorganized (C4 opt-in).
+    reorganize: bool = False
 
     @property
     def source(self) -> Path:
@@ -263,6 +274,11 @@ class PlannedAction:
             "candidates": list(self.candidates),
             "tier": self.tier.value,
             "warnings": list(self.warnings),
+            "unit_folder": str(self.unit_folder) if self.unit_folder is not None else None,
+            "unit_extras": [str(path) for path in self.unit_extras],
+            "sidecar_targets": list(self.sidecar_target_names),
+            "unmatched_subtitles": [str(path) for path in self.unmatched_subtitles],
+            "reorganize": self.reorganize,
         }
 
 

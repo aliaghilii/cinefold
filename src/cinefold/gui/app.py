@@ -115,7 +115,7 @@ class SettingsDialog(ctk.CTkToplevel):
     ) -> None:
         super().__init__(master)
         self.title(f"{APP_DISPLAY_NAME}: Settings")
-        self.geometry("640x840")
+        self.geometry("640x1040")
         self.resizable(False, False)
         self.transient(master)
         self._on_saved = on_saved
@@ -239,9 +239,6 @@ class SettingsDialog(ctk.CTkToplevel):
                 variable=self._action_vars[key],
                 command=self._switch_changed,
             )
-            if key == "separate_library":
-                # Stored now so the setting survives; the library phase uses it.
-                checkbox.configure(state="disabled")
             checkbox.grid(row=index, column=0, sticky="w", padx=14, pady=4)
         body.grid_rowconfigure(10, weight=1)
 
@@ -259,10 +256,63 @@ class SettingsDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             body,
+            text="File names and library separation",
+            anchor="w",
+            font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"),
+        ).grid(row=12, column=0, columnspan=2, sticky="w", pady=(8, 6))
+
+        ctk.CTkLabel(body, text="Movie file template", anchor="w").grid(
+            row=13, column=0, sticky="w", pady=(0, 4)
+        )
+        self._file_template_entry = ctk.CTkEntry(body, width=380)
+        self._file_template_entry.grid(row=13, column=1, sticky="ew", padx=(12, 0), pady=(0, 4))
+        self._file_template_entry.insert(0, settings.file_template)
+
+        ctk.CTkLabel(body, text="Episode file template", anchor="w").grid(
+            row=14, column=0, sticky="w", pady=(0, 4)
+        )
+        self._episode_template_entry = ctk.CTkEntry(body, width=380)
+        self._episode_template_entry.grid(row=14, column=1, sticky="ew", padx=(12, 0), pady=(0, 4))
+        self._episode_template_entry.insert(0, settings.episode_file_template)
+        ctk.CTkLabel(
+            body,
+            text=(
+                "Tokens collapse when empty: {quality} disappears with its brackets. "
+                "{episode} is the raw number, {ep} is zero-padded."
+            ),
+            wraplength=560,
+            justify="left",
+            text_color="#9aa4b2",
+            anchor="w",
+        ).grid(row=15, column=0, columnspan=2, sticky="w", pady=(0, 6))
+
+        ctk.CTkLabel(body, text="Movies folder", anchor="w").grid(
+            row=16, column=0, sticky="w", pady=(0, 4)
+        )
+        self._movies_folder_entry = ctk.CTkEntry(body, width=180)
+        self._movies_folder_entry.grid(row=16, column=1, sticky="w", padx=(12, 0), pady=(0, 4))
+        self._movies_folder_entry.insert(0, settings.movies_folder_name)
+
+        ctk.CTkLabel(body, text="TV Shows folder", anchor="w").grid(
+            row=17, column=0, sticky="w", pady=(0, 4)
+        )
+        self._tv_folder_entry = ctk.CTkEntry(body, width=180)
+        self._tv_folder_entry.grid(row=17, column=1, sticky="w", padx=(12, 0), pady=(0, 4))
+        self._tv_folder_entry.insert(0, settings.tv_folder_name)
+
+        ctk.CTkLabel(body, text="Separate root (blank = scanned folder)", anchor="w").grid(
+            row=18, column=0, sticky="w", pady=(0, 4)
+        )
+        self._separate_root_entry = ctk.CTkEntry(body, width=380)
+        self._separate_root_entry.grid(row=18, column=1, sticky="ew", padx=(12, 0), pady=(0, 4))
+        self._separate_root_entry.insert(0, settings.separate_root)
+
+        ctk.CTkLabel(
+            body,
             text=f"Saved in {Settings.default_path()}",
             text_color="#9aa4b2",
             anchor="w",
-        ).grid(row=12, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ).grid(row=19, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         buttons = ctk.CTkFrame(self, fg_color="transparent")
         buttons.pack(fill="x", padx=18, pady=(0, 16))
@@ -323,6 +373,13 @@ class SettingsDialog(ctk.CTkToplevel):
             self._settings,
             tmdb_api_key=self._key_entry.get().strip(),
             folder_template=template,
+            file_template=self._file_template_entry.get().strip()
+            or "{title} ({year}) [{quality}]{ext}",
+            episode_file_template=self._episode_template_entry.get().strip()
+            or "{show} - S{season}E{episode} - {episode_title} [{quality}]{ext}",
+            movies_folder_name=self._movies_folder_entry.get().strip() or "Movies",
+            tv_folder_name=self._tv_folder_entry.get().strip() or "TV Shows",
+            separate_root=self._separate_root_entry.get().strip(),
             language=language,
             actions=self._current_options(),
             matching_strictness=normalize_strictness(

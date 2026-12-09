@@ -14,9 +14,11 @@ from typing import Any, Protocol
 
 from cinefold.core.errors import CineFoldError, TmdbAuthError, TmdbError, TmdbNotFoundError
 from cinefold.core.models import MatchTier, MovieMatch, PlannedAction, PlanStatus, TmdbMovie
-from cinefold.core.naming import render_folder_name
-from cinefold.core.planner import mark_collision, replan_show_group
+from cinefold.core.naming import detect_quality_tag, render_folder_name, render_movie_filename
+from cinefold.core.paths import SUBTITLE_EXTENSIONS
+from cinefold.core.planner import _attach_unit, _options, mark_collision, replan_show_group
 from cinefold.core.settings import Settings
+from cinefold.core.subtitles import parse_subtitle_name, target_name_for
 
 #: Reason recorded on a row whose TMDb movie the user picked by hand.
 MANUAL_REASON = "Matched by hand; tick the row to apply it."
@@ -155,11 +157,37 @@ def apply_manual_match(
         original_title=movie.original_title,
         tmdb_id=movie.tmdb_id,
     )
-    folder = action.media.path.parent / folder_name
+    options = _options(settings)
+    root = action.media.library_root or action.media.path.parent
+    if options.move and options.separate_library:
+        from cinefold.core.naming import sanitize_folder_name
+        from cinefold.core.planner import _separate_root_for
+
+        bucket = sanitize_folder_name(
+            str(getattr(settings, "movies_folder_name", "Movies") or "Movies")
+        )
+        folder = _separate_root_for(settings, root) / bucket / folder_name
+    else:
+        folder = action.media.path.parent / folder_name
+    if options.rename:
+        quality = (
+            detect_quality_tag(action.media.path.name, action.media.path)
+            if options.quality_tag
+            else None
+        )
+        target_name = render_movie_filename(
+            movie.title,
+            movie.year,
+            action.media.path.suffix,
+            quality_tag=quality,
+            template=getattr(settings, "file_template", "") or None,
+        )
+    else:
+        target_name = action.media.path.name
     updated = replace(
         action,
         folder=folder,
-        target=folder / action.media.path.name,
+        target=folder / target_name,
         folder_name=folder_name,
         status=PlanStatus.READY,
         reason=reason,
@@ -169,6 +197,18 @@ def apply_manual_match(
         warnings=[],
         candidates=[],
     )
+    _attach_unit(updated, settings, options)
+    if updated.sidecars:
+        taken: set[str] = set()
+        for extra in updated.unit_extras:
+            if extra.suffix.lower() in SUBTITLE_EXTENSIONS:
+                taken.add(extra.name.casefold())
+        updated.sidecar_target_names = [
+            target_name_for(parse_subtitle_name(s), updated.target, taken)
+            if options.rename
+            else s.name
+            for s in updated.sidecars
+        ]
     if folder_name in ("", "Untitled"):
         updated.status = PlanStatus.ERROR
         updated.reason = "The folder name template produced an empty name."

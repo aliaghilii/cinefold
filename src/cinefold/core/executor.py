@@ -111,6 +111,9 @@ def _new_entry(action: PlannedAction, root: Path) -> dict:
         "warnings": [],
         "status": "failed",
         "error": "",
+        "unit_folder": str(action.unit_folder) if getattr(action, "unit_folder", None) else None,
+        "unit_extras": [str(p) for p in getattr(action, "unit_extras", [])],
+        "renames": [],
     }
 
 
@@ -159,8 +162,20 @@ def apply_plan(
     write_log(log_path, log)
 
     result = ApplyResult(run_id=run_id, log_path=log_path)
+    # Folders this very run creates (Phase C, C3 multi-quality): a second
+    # quality of the same movie merges into its sibling's folder, while
+    # hand-made folders still refuse.
+    created_folders: set[str] = set()
     for action in applicable:
-        entry, outcome = _apply_one(action, root=root, settings=settings, icon_setter=icon_setter)
+        entry, outcome = _apply_one(
+            action,
+            root=root,
+            settings=settings,
+            icon_setter=icon_setter,
+            created_folders=created_folders,
+        )
+        if entry.get("folder_created"):
+            created_folders.add(str(action.folder))
         log.entries.append(entry)
         write_log(log_path, log)
         result.outcomes.append(outcome)
@@ -204,12 +219,19 @@ def _apply_one(
     root: Path,
     settings: Settings,
     icon_setter: IconSetter | None,
+    created_folders: set[str] | None = None,
 ) -> tuple[dict, ActionOutcome]:
     if action.action_type is ActionType.SET_ICON:
         return _apply_icon(action, root=root, icon_setter=icon_setter)
     if action.action_type is ActionType.RENAME_FOLDER:
         return _apply_rename(action, root=root)
-    return _apply_move(action, root=root, settings=settings, icon_setter=icon_setter)
+    return _apply_move(
+        action,
+        root=root,
+        settings=settings,
+        icon_setter=icon_setter,
+        created_folders=created_folders or set(),
+    )
 
 
 def _apply_icon(
@@ -259,15 +281,123 @@ def _apply_rename(action: PlannedAction, *, root: Path) -> tuple[dict, ActionOut
     return entry, ActionOutcome(action, "renamed")
 
 
+def _rename_inside(entry: dict, src: Path, dst: Path) -> bool:
+    """Rename *src* to *dst* inside a unit folder, recording it for undo."""
+    if src == dst:
+        return True
+    if path_exists(dst):
+        entry["warnings"].append(f"Kept in place to avoid overwriting: {dst.name}")
+        return False
+    try:
+        shutil.move(fs_path(src), fs_path(dst))
+    except OSError as exc:
+        entry["warnings"].append(f"Could not rename {src.name}: {_describe_os_error(exc)}")
+        return False
+    entry["renames"].append({"source": str(src), "target": str(dst), "status": "renamed"})
+    return True
+
+
+def _apply_unit(
+    action: PlannedAction,
+    entry: dict,
+    *,
+    root: Path,
+    settings: Settings,
+    icon_setter: IconSetter | None,
+) -> tuple[dict, ActionOutcome]:
+    """Move/rename the whole folder as one unit, renaming contents inside."""
+    unit = action.unit_folder
+    warnings: list[str] = entry["warnings"]
+    if unit is None or not path_exists(unit):
+        entry["error"] = "The folder to move no longer exists."
+        return entry, ActionOutcome(action, "failed", entry["error"])
+    target_folder = action.folder
+    # Moving the folder itself: rename when the parent is the same, else move.
+    folder_moved = unit != target_folder
+    if folder_moved:
+        if path_exists(target_folder):
+            entry["error"] = "The target folder already exists; nothing was moved."
+            return entry, ActionOutcome(action, "failed", entry["error"])
+        try:
+            target_folder.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(fs_path(unit), fs_path(target_folder))
+        except OSError as exc:
+            entry["error"] = f"Could not move the folder: {_describe_os_error(exc)}"
+            return entry, ActionOutcome(action, "failed", entry["error"])
+        entry["folder_created"] = True
+    current_folder = target_folder
+    video_now = current_folder / action.source.name
+    if action.target.name != action.source.name:
+        _rename_inside(entry, video_now, current_folder / action.target.name)
+    planned_names = list(getattr(action, "sidecar_target_names", []) or [])
+    for index, sidecar in enumerate(action.sidecars):
+        planned_name = planned_names[index] if index < len(planned_names) else ""
+        try:
+            rel_inside = sidecar.relative_to(unit)
+        except ValueError:
+            rel_inside = None
+        if rel_inside is not None:
+            rel = rel_inside
+            src_now = current_folder / rel
+            fallback = _sidecar_target_name(sidecar, action.source, action.target)
+            dst = current_folder / rel.parent / (planned_name or fallback)
+            ok = _rename_inside(entry, src_now, dst)
+            entry["sidecars"].append(
+                {
+                    "source": str(sidecar),
+                    "target": str(dst),
+                    "status": "renamed" if ok else "skipped",
+                    "error": "" if ok else "kept in place",
+                }
+            )
+        else:
+            # Orphan subtitle outside the unit: move it into the unit folder.
+            fallback = planned_name or _sidecar_target_name(sidecar, action.source, action.target)
+            dst = current_folder / fallback
+            sidecar_entry = {
+                "source": str(sidecar),
+                "target": str(dst),
+                "status": "failed",
+                "error": "",
+            }
+            if path_exists(dst):
+                sidecar_entry["status"] = "skipped"
+                sidecar_entry["error"] = "A file with that name already exists."
+            else:
+                try:
+                    _move_file(sidecar, dst)
+                    sidecar_entry["status"] = "moved"
+                except OSError as exc:
+                    sidecar_entry["error"] = _describe_os_error(exc)
+            if sidecar_entry["status"] != "moved":
+                warnings.append(f"Subtitle not moved: {sidecar.name} ({sidecar_entry['error']})")
+            entry["sidecars"].append(sidecar_entry)
+    if settings.set_folder_icon and icon_setter is not None:
+        try:
+            created = icon_setter(action)
+            _record_icon_result(entry, created)
+        except Exception as exc:  # noqa: BLE001 - icons must never block a move
+            warnings.append(f"Folder icon could not be set: {exc}")
+            _record_icon_error(entry, exc)
+    entry["status"] = "moved"
+    return entry, ActionOutcome(action, "moved")
+
+
 def _apply_move(
     action: PlannedAction,
     *,
     root: Path,
     settings: Settings,
     icon_setter: IconSetter | None,
+    created_folders: set[str] | None = None,
 ) -> tuple[dict, ActionOutcome]:
     entry = _new_entry(action, root)
     warnings: list[str] = entry["warnings"]
+
+    # Folder-as-unit (Phase C): rename/move the whole folder, then rename the
+    # video and its subtitles inside it. Unknown extras simply travel along.
+    if getattr(action, "unit_folder", None) is not None:
+        return _apply_unit(action, entry, root=root, settings=settings, icon_setter=icon_setter)
 
     # For episodes, show/season folders may already exist (merge). Create all needed.
     is_episode = (
@@ -278,10 +408,25 @@ def _apply_move(
     show_folder = getattr(action, "show_folder", None)
     if show_folder is not None and show_folder != action.folder:
         folders_to_create.insert(0, show_folder)
-    # Movies must never merge into an existing folder.
+    # Movies must never merge into a *foreign* existing folder — but two
+    # qualities of the same movie planned in one batch share their canonical
+    # folder (Phase C, C3): apply_plan records every folder it creates in
+    # ``created_folders`` and passes it here, so the second move of the
+    # batch merges into the folder the first move just created, while a
+    # hand-made folder still refuses.
     if not is_episode and path_exists(action.folder):
-        entry["error"] = "The target folder already exists; nothing was moved."
-        return entry, ActionOutcome(action, "failed", entry["error"])
+        in_batch = str(action.folder) in created_folders
+        try:
+            same_parent = action.folder.resolve() == action.source.parent.resolve()
+        except OSError:
+            same_parent = False
+        if not in_batch and not same_parent:
+            entry["error"] = "The target folder already exists; nothing was moved."
+            return entry, ActionOutcome(action, "failed", entry["error"])
+        if path_exists(action.target):
+            entry["error"] = "The target folder already exists; nothing was moved."
+            return entry, ActionOutcome(action, "failed", entry["error"])
+        entry["folder_created"] = False
     folder_created = False
     for folder in folders_to_create:
         if path_exists(folder):
@@ -310,8 +455,12 @@ def _apply_move(
         _remove_empty_folder(action.folder)
         return entry, ActionOutcome(action, "failed", entry["error"])
 
-    for sidecar in action.sidecars:
-        sidecar_target_name = _sidecar_target_name(sidecar, action.source, action.target)
+    planned_names = list(getattr(action, "sidecar_target_names", []) or [])
+    for index, sidecar in enumerate(action.sidecars):
+        planned_name = planned_names[index] if index < len(planned_names) else ""
+        sidecar_target_name = planned_name or _sidecar_target_name(
+            sidecar, action.source, action.target
+        )
         sidecar_target = action.folder / sidecar_target_name
         sidecar_entry = {
             "source": str(sidecar),

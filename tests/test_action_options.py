@@ -61,6 +61,7 @@ def test_defaults_are_all_on() -> None:
         "subtitles": True,
         "quality_tag": True,
         "separate_library": True,
+        "reorganize_existing": False,
     }
     assert options.preset() is OptionsPreset.EVERYTHING
 
@@ -174,7 +175,9 @@ def test_only_rename_renames_in_place(tmp_path: Path) -> None:
     assert len(moves) == 1
     assert moves[0].status is PlanStatus.READY
     assert moves[0].folder == root
-    assert moves[0].target == root / "Lost - S01E01 - Pilot [1080p].mkv"
+    # Phase C (C3): the quality tag now carries resolution, source and codec
+    # hints the name provides (``1080p WEB-DL`` here).
+    assert moves[0].target == root / "Lost - S01E01 - Pilot [1080p WEB-DL].mkv"
 
 
 def test_quality_tag_can_be_switched_off(tmp_path: Path) -> None:

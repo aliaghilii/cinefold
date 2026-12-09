@@ -25,7 +25,7 @@ VIDEO_EXTENSIONS = frozenset(
     }
 )
 
-SUBTITLE_EXTENSIONS = frozenset({".srt", ".ass", ".sub", ".vtt"})
+SUBTITLE_EXTENSIONS = frozenset({".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt"})
 
 #: Characters Windows forbids in file and folder names.
 WINDOWS_ILLEGAL_CHARS = '<>:"/\\|?*'
