@@ -192,6 +192,7 @@ class ShowResolution:
     score: float = 0.0
     ambiguous: bool = False
     reason: str = ""
+    warnings: list[str] = field(default_factory=list)
     candidates: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -230,6 +231,8 @@ def score_show(identity: ShowIdentity, show: Any) -> float:
     original = getattr(show, "original_title", None)
     if original:
         score = max(score, _similarity(identity.title, original))
+    for alternative in getattr(show, "alternative_titles", ()) or ():
+        score = max(score, _similarity(identity.title, alternative))
     show_year = _show_year(show)
     if identity.year is not None and show_year is not None:
         if show_year == identity.year:
@@ -245,14 +248,17 @@ def score_show(identity: ShowIdentity, show: Any) -> float:
     return max(0.0, min(1.0, score))
 
 
-def _candidate_entry(show: Any) -> dict[str, Any]:
+def _candidate_entry(show: Any, score: float = 0.0) -> dict[str, Any]:
     return {
         "tmdb_id": getattr(show, "tmdb_id", None),
         "title": getattr(show, "title", ""),
         "year": _show_year(show),
+        "director": None,
         "countries": list(_show_countries(show)),
+        "runtime": None,
         "seasons": getattr(show, "seasons", None),
         "poster_path": getattr(show, "poster_path", None),
+        "score": round(score, 3),
     }
 
 
@@ -338,8 +344,42 @@ def resolve_show(identity: ShowIdentity, tmdb: ShowLookup) -> ShowResolution:
                 "Several TMDb shows are equally plausible; pick the right one with Change match."
             )
 
+    warnings: list[str] = []
+    wanted = _normalize_title(identity.title)
+    collisions = [
+        show
+        for _score, show in ranked
+        if _normalize_title(getattr(show, "title", "")) == wanted
+        or _normalize_title(getattr(show, "original_title", "") or "") == wanted
+        or any(
+            _normalize_title(alt) == wanted
+            for alt in (getattr(show, "alternative_titles", ()) or ())
+        )
+    ]
+    best_year = _show_year(best)
+    best_countries = _show_countries(best)
+    hint = normalize_country(identity.country)
+    if len(collisions) > 1:
+        basis_parts: list[str] = []
+        if identity.year is not None and best_year == identity.year:
+            basis_parts.append("year")
+        if hint and hint in best_countries:
+            basis_parts.append("country")
+        basis = " and ".join(basis_parts) or "closest name"
+        years = ", ".join(str(_show_year(show) or "?") for show in collisions[:5])
+        warnings.append(
+            f"{len(collisions)} shows named '{getattr(best, 'title', '')}' ({years}); "
+            f"picked {best_year or '?'} by {basis}."
+        )
+    if identity.year is not None and best_year is not None and best_year != identity.year:
+        warnings.append(f"The name or folder says {identity.year}, but TMDb matched {best_year}.")
+    if hint and best_countries and hint not in best_countries:
+        warnings.append(f"The name hints {hint}, but TMDb lists {', '.join(best_countries)}.")
+    if identity.year is None and not hint and len(ranked) > 1:
+        warnings.append("No year or country was available; the closest show name was picked.")
+
     full = _detail(tmdb, best)
-    listed = [_candidate_entry(show) for score, show in ranked[:MAX_LISTED_CANDIDATES]]
+    listed = [_candidate_entry(show, score=score) for score, show in ranked[:MAX_LISTED_CANDIDATES]]
     resolution = ShowResolution(
         identity=identity,
         best=best,
@@ -347,6 +387,7 @@ def resolve_show(identity: ShowIdentity, tmdb: ShowLookup) -> ShowResolution:
         score=best_score,
         ambiguous=ambiguous,
         reason=reason,
+        warnings=warnings,
         candidates=listed,
     )
     cache[identity.key] = resolution

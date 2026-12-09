@@ -235,3 +235,27 @@ def test_poster_url() -> None:
     assert poster_url(None) is None
     assert poster_url("/abc.jpg") == "https://image.tmdb.org/t/p/w500/abc.jpg"
     assert poster_url("/abc.jpg", "original") == "https://image.tmdb.org/t/p/original/abc.jpg"
+
+
+def test_movie_details_parse_runtime_and_countries(tmp_path: Path) -> None:
+    payload = {
+        "id": 7,
+        "title": "Frenzy",
+        "original_title": "Frenzy",
+        "release_date": "2019-01-01",
+        "poster_path": "/frenzy.jpg",
+        "runtime": 97,
+        "origin_country": ["GB"],
+        "production_countries": [{"iso_3166_1": "GB"}, {"iso_3166_1": "US"}],
+    }
+    session = FakeSession([FakeResponse(200, payload)])
+    movie = make_client(session, cache_dir=tmp_path).get_movie(7)
+    assert movie.runtime == 97
+    assert movie.countries == ("GB", "US")
+
+
+def test_alternative_titles_are_deduplicated(tmp_path: Path) -> None:
+    payload = {"titles": [{"title": "Angst"}, {"title": "Angst"}, {"title": "Panic"}]}
+    session = FakeSession([FakeResponse(200, payload)])
+    titles = make_client(session, cache_dir=tmp_path).get_alternative_titles(7)
+    assert titles == ("Angst", "Panic")

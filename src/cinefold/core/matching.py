@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from cinefold.core.errors import CineFoldError, TmdbAuthError, TmdbError, TmdbNotFoundError
-from cinefold.core.models import MovieMatch, PlannedAction, PlanStatus, TmdbMovie
+from cinefold.core.models import MatchTier, MovieMatch, PlannedAction, PlanStatus, TmdbMovie
 from cinefold.core.naming import render_folder_name
 from cinefold.core.planner import mark_collision, replan_show_group
 from cinefold.core.settings import Settings
@@ -165,6 +165,9 @@ def apply_manual_match(
         reason=reason,
         match=MovieMatch(movie=movie, director=director, score=1.0, reason=reason),
         manual=True,
+        tier=MatchTier.HIGH,
+        warnings=[],
+        candidates=[],
     )
     if folder_name in ("", "Untitled"):
         updated.status = PlanStatus.ERROR

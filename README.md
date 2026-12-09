@@ -70,7 +70,7 @@ CineFold does the repetitive part while keeping you in control:
 - **Action switches.** Each kind of change (move, rename, icons, subtitles, quality tag) can be switched off in Settings or with `--only`/`--no-*`; a switched-off action is never planned.
 - **Preview first.** The GUI and `cinefold preview` are read-only.
 - **Review before applying.** `READY`, `REVIEW`, `SKIP`, and `ERROR` rows make uncertainty visible instead of guessing silently.
-- **Manual match picker.** For any `READY`, `REVIEW`, or `ERROR` row, **Change match…** searches TMDb, lists up to eight results with poster, title, year, and director, and accepts a pasted TMDb movie id or link. The row is re-planned and stays unchecked until you tick it.
+- **Manual match picker.** For any `READY`, `REVIEW`, or `ERROR` row, **Change match…** searches TMDb, lists up to eight results with poster, title, year, and director, and accepts a pasted TMDb movie id or link. The row is re-planned and stays unchecked until you tick it. **Alternatives (n)** does the same with the candidates already found, in one click.
 - **Safe by default.** Never overwrites a file or folder. Every apply run that moves a file writes a JSON log.
 - **Undo.** Restores the files moved by a run and removes only the icon files and empty folders that run created.
 - **GUI and CLI.** The desktop app is for browsing and reviewing; the CLI is for repeatable runs and scripting.
@@ -264,6 +264,8 @@ cinefold undo
 | `cinefold config set-key` | Stores the TMDb API key. |
 | `cinefold config set-template "{title} ({year})"` | Changes the folder template. |
 | `cinefold config set-language fa-IR` | Uses Persian metadata where TMDb provides it. |
+| `cinefold config set-strictness balanced` | Sets how confidently a match must score to be checked. |
+| `cinefold preview "D:\Movies" --strictness fast` | Uses another strictness for this run only. |
 
 ### Choosing what CineFold does
 
@@ -343,6 +345,39 @@ A match becomes `REVIEW` when:
 - an episode number does not exist in TMDb for that season.
 
 A show folder rename is always `REVIEW`, even when the TMDb match is certain.
+
+### Match confidence and warnings
+
+Every match also gets a confidence tier. The tier decides whether the row is checked, and warnings are shown instead of hiding a plausible match.
+
+| Tier | Row | Meaning |
+| --- | --- | --- |
+| `HIGH` | Checked, no warning | The title, year, runtime, and country hints all agree. |
+| `MEDIUM` | Checked, marked with ⚠ | A good match with something worth knowing, for example “3 films named 'Frenzy' (2019, 1972); picked 2019 by year.” |
+| `LOW` | Unchecked, `REVIEW` | Ambiguous, poorly parsed, or below the threshold. Tick it to approve. |
+
+**Settings → Matching strictness** sets the thresholds:
+
+| Strictness | What it accepts |
+| --- | --- |
+| Cautious | Only very confident matches; this is the previous behaviour. Rows below it stay `REVIEW`. |
+| Balanced (default) | Good matches are checked; uncertain ones carry a warning. |
+| Fast | Checks more rows and warns about them, so more of the plan is ready at once. |
+
+The same setting is available as `cinefold config set-strictness cautious|balanced|fast`, and `--strictness` overrides it for one `preview` or `apply` run. The GUI toolbar has a **Warnings (n)** button that filters the table to rows with a warning, and the apply confirmation reports how many checked rows carry one.
+
+The planner uses more than the title:
+
+- **Year everywhere.** A year in the file name, in brackets or parentheses, or in the folder around the file is read and dominates a same-title collision.
+- **Runtime when the year is missing.** CineFold reads the file's duration with the optional `pymediainfo`/MediaInfo library (no ffmpeg or ffprobe is bundled) and compares it with TMDb's runtime for the top candidates. It is a soft signal with a tolerance of about 8 minutes or 10%, and it is skipped silently when the duration cannot be read.
+- **Original and alternative titles.** A file named in another language can match TMDb's original or alternative title, not only the localized one.
+- **Country hints.** `UK`, `GB`, `US`, and similar hints from the name or folder help separate same-title shows and movies.
+
+All lookups stay cached and run in background threads, so the GUI never freezes.
+
+### Alternatives in one click
+
+Rows whose search found several plausible candidates get an **Alternatives (n)** button in the GUI toolbar. It lists the stored top candidates with poster thumbnail, title, year, director or country, runtime, and season count. Picking one re-plans that row; for an episode it re-plans the whole show group, exactly like **Change match…**. Nothing needs a second TMDb search, and the row stays unchecked until you tick it.
 
 CLI `--include-review` approves every `REVIEW` row in that run. In the GUI, only the rows you tick are approved, which is the safer choice for a mixed folder.
 

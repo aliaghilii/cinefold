@@ -82,8 +82,14 @@ class TmdbClient:
         return [movie for movie in movies if movie is not None]
 
     def get_movie(self, movie_id: int) -> TmdbMovie:
-        """Return the TMDb record for *movie_id* (used by manual matching)."""
-        payload = self._request(f"/movie/{int(movie_id)}", {})
+        """Return the TMDb record for *movie_id* (used by manual matching).
+
+        Alternative titles are requested in the same call, so scoring a
+        foreign-language file does not double the number of TMDb requests.
+        """
+        payload = self._request(
+            f"/movie/{int(movie_id)}", {"append_to_response": "alternative_titles"}
+        )
         movie = self._to_movie(payload)
         if movie is None:
             raise TmdbError("TMDb returned an unexpected movie record.")
@@ -141,6 +147,37 @@ class TmdbClient:
                 )
         return TmdbSeason(season_number=number, poster_path=poster_path, episodes=episodes)
 
+    def get_alternative_titles(self, movie_id: int) -> tuple[str, ...]:
+        """Return the alternative titles TMDb lists for *movie_id*.
+
+        Alternative titles help when the file name is in another language than
+        the configured TMDb language. A failed lookup returns an empty tuple so
+        it never prevents scoring a candidate.
+        """
+        try:
+            payload = self._request(f"/movie/{int(movie_id)}/alternative_titles", {})
+        except TmdbAuthError:
+            raise
+        except TmdbError:
+            return ()
+        titles = payload.get("titles")
+        if not isinstance(titles, list):
+            return ()
+        collected: list[str] = []
+        seen: set[str] = set()
+        for item in titles:
+            if not isinstance(item, dict):
+                continue
+            title = item.get("title")
+            if not isinstance(title, str) or not title.strip():
+                continue
+            folded = title.strip().casefold()
+            if folded in seen:
+                continue
+            seen.add(folded)
+            collected.append(title.strip())
+        return tuple(collected)
+
     def get_director(self, movie_id: int) -> str | None:
         """Return the first credited director for *movie_id*, if any."""
         payload = self._request(f"/movie/{movie_id}/credits", {})
@@ -167,6 +204,40 @@ class TmdbClient:
         if isinstance(release_date, str) and len(release_date) >= 4 and release_date[:4].isdigit():
             year = int(release_date[:4])
         vote = item.get("vote_average")
+        runtime_value = item.get("runtime")
+        countries: tuple[str, ...] = ()
+        raw_countries = item.get("origin_country")
+        if isinstance(raw_countries, list):
+            countries = tuple(
+                str(code).upper() for code in raw_countries if isinstance(code, str) and code
+            )
+        production = item.get("production_countries")
+        if isinstance(production, list):
+            codes = {
+                str(entry.get("iso_3166_1")).upper()
+                for entry in production
+                if isinstance(entry, dict) and entry.get("iso_3166_1")
+            }
+            countries = tuple(dict.fromkeys((*countries, *sorted(codes))))
+        alternative: tuple[str, ...] = ()
+        raw_alternative = item.get("alternative_titles")
+        if isinstance(raw_alternative, dict):
+            entries = raw_alternative.get("titles")
+            if isinstance(entries, list):
+                seen_titles: set[str] = set()
+                collected: list[str] = []
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    alt = entry.get("title")
+                    if not isinstance(alt, str) or not alt.strip():
+                        continue
+                    folded = alt.strip().casefold()
+                    if folded in seen_titles:
+                        continue
+                    seen_titles.add(folded)
+                    collected.append(alt.strip())
+                alternative = tuple(collected)
         return TmdbMovie(
             tmdb_id=movie_id,
             title=str(title),
@@ -174,6 +245,11 @@ class TmdbClient:
             year=year,
             poster_path=item.get("poster_path") or None,
             vote_average=float(vote) if isinstance(vote, int | float) else None,
+            runtime=int(runtime_value)
+            if isinstance(runtime_value, int | float) and runtime_value > 0
+            else None,
+            countries=countries,
+            alternative_titles=alternative,
         )
 
     @staticmethod

@@ -16,6 +16,8 @@ from cinefold.core.options import ActionOptions
 __all__ = [
     "CONFIG_FILE_NAME",
     "DEFAULT_FOLDER_TEMPLATE",
+    "MATCHING_STRICTNESS_LABELS",
+    "MATCHING_STRICTNESS_NAMES",
     "Settings",
     "config_dir",
     "mask_api_key",
@@ -24,6 +26,20 @@ __all__ = [
 
 DEFAULT_FOLDER_TEMPLATE = "{director}- {title} {year}"
 CONFIG_FILE_NAME = "config.json"
+
+#: How aggressively a match is accepted without review.
+MATCHING_STRICTNESS_NAMES: tuple[str, ...] = ("cautious", "balanced", "fast")
+MATCHING_STRICTNESS_LABELS: dict[str, str] = {
+    "cautious": "Cautious (only very confident matches)",
+    "balanced": "Balanced (recommended)",
+    "fast": "Fast (accept more, with warnings)",
+}
+
+
+def normalize_strictness(value: object) -> str:
+    """Return a valid strictness name, falling back to ``balanced``."""
+    text = str(value or "").strip().casefold()
+    return text if text in MATCHING_STRICTNESS_NAMES else "balanced"
 
 
 def config_dir() -> Path:
@@ -61,6 +77,7 @@ class Settings:
     series_folder_template: str = "{title} ({year})"
     season_folder_template: str = "Season {season}"
     season_folder_format: str = "Season {season}"
+    matching_strictness: str = "balanced"
 
     @property
     def set_folder_icon(self) -> bool:
@@ -126,6 +143,7 @@ class Settings:
         language = raw.get("language", "en-US")
         if isinstance(language, str) and language.strip():
             settings.language = language.strip()
+        settings.matching_strictness = normalize_strictness(raw.get("matching_strictness"))
         return settings
 
     @staticmethod

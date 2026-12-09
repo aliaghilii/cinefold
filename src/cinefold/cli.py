@@ -24,11 +24,16 @@ from cinefold.core.matching import (
     lookup_movie_input,
     lookup_tv_input,
 )
-from cinefold.core.models import ActionType, PlannedAction, PlanStatus
+from cinefold.core.models import ActionType, MatchTier, PlannedAction, PlanStatus
 from cinefold.core.options import ActionOptions
 from cinefold.core.planner import build_plan, summarize
 from cinefold.core.runlog import runs_dir
-from cinefold.core.settings import Settings, mask_api_key
+from cinefold.core.settings import (
+    MATCHING_STRICTNESS_NAMES,
+    Settings,
+    mask_api_key,
+    normalize_strictness,
+)
 from cinefold.core.shows import find_group, group_actions
 from cinefold.core.tmdb import TmdbClient
 from cinefold.core.undo import UndoError, list_runs, undo_last, undo_run
@@ -100,15 +105,19 @@ def _print_plan(actions: list[PlannedAction]) -> None:
         show_folder = getattr(action, "show_folder", None)
         if show_folder is not None and action.action_type is ActionType.MOVE:
             folder_text = f"{show_folder.name}/{folder_text}"
+        note = action.reason
+        if action.tier is MatchTier.MEDIUM:
+            note = f"⚠ {note}" if note else "⚠ Check this match before applying."
         print(
             f"{_fit(action.status.value.upper(), STATUS_WIDTH)} "
             f"{_fit(_action_type_label(action), 14)} "
             f"{_fit(action.source.name, FILE_WIDTH)} "
             f"{_fit(folder_text, FOLDER_WIDTH)} "
-            f"{action.reason}"
+            f"{note}"
         )
     counts = summarize(actions)
     ready = [action for action in actions if action.status is PlanStatus.READY]
+    warnings = sum(1 for action in actions if action.warnings)
     moves = sum(1 for action in ready if action.action_type is ActionType.MOVE)
     icons = sum(1 for action in ready if action.action_type is ActionType.SET_ICON)
     renames = sum(1 for action in ready if action.action_type is ActionType.RENAME_FOLDER)
@@ -116,7 +125,7 @@ def _print_plan(actions: list[PlannedAction]) -> None:
     print(
         f"{counts['ready']} ready ({moves} move(s), {icons} icon(s), {renames} folder "
         f"rename(s)), {counts['review']} need review, "
-        f"{counts['skip']} skipped, {counts['error']} errors"
+        f"{counts['skip']} skipped, {counts['error']} errors, {warnings} with warnings"
     )
 
 
@@ -250,8 +259,16 @@ def _recursive_option(args: argparse.Namespace) -> bool | None:
     return None
 
 
+def _apply_strictness_flag(settings: Settings, args: argparse.Namespace) -> Settings:
+    """Apply ``--strictness`` when given, without touching the saved config."""
+    value = getattr(args, "strictness", None)
+    if value:
+        settings.matching_strictness = normalize_strictness(value)
+    return settings
+
+
 def cmd_preview(args: argparse.Namespace) -> int:
-    settings = _apply_option_flags(Settings.load(), args)
+    settings = _apply_strictness_flag(_apply_option_flags(Settings.load(), args), args)
     if not _require_key(settings):
         return 1
     client = _make_client(settings)
@@ -268,7 +285,7 @@ def cmd_preview(args: argparse.Namespace) -> int:
 
 
 def cmd_apply(args: argparse.Namespace) -> int:
-    settings = _apply_option_flags(Settings.load(), args)
+    settings = _apply_strictness_flag(_apply_option_flags(Settings.load(), args), args)
     if not _require_key(settings):
         return 1
     root = Path(args.folder)
@@ -351,6 +368,7 @@ def cmd_config(args: argparse.Namespace) -> int:
         print(f"Actions:         {settings.actions.enabled_summary()}")
         print(f"Actions preset:  {settings.actions.preset().label}")
         print(f"TMDb language:   {settings.language}")
+        print(f"Strictness:      {settings.matching_strictness}")
         return 0
     if args.config_command == "set-key":
         key = getpass.getpass("TMDb API key (input hidden): ").strip()
@@ -371,6 +389,12 @@ def cmd_config(args: argparse.Namespace) -> int:
         settings.language = args.value
         path = settings.save()
         print(f"TMDb language set to: {settings.language}")
+        print(f"Saved to {path}")
+        return 0
+    if args.config_command == "set-strictness":
+        settings.matching_strictness = normalize_strictness(args.value)
+        path = settings.save()
+        print(f"Matching strictness set to: {settings.matching_strictness}")
         print(f"Saved to {path}")
         return 0
     return 1  # pragma: no cover - argparse enforces a valid subcommand
@@ -428,6 +452,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="only scan this folder, never its subfolders",
     )
+    preview.add_argument(
+        "--strictness",
+        choices=MATCHING_STRICTNESS_NAMES,
+        help="override the saved matching strictness for this run",
+    )
     _add_option_flags(preview)
     preview.set_defaults(func=cmd_preview)
 
@@ -461,6 +490,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="only scan this folder, never its subfolders",
     )
+    apply.add_argument(
+        "--strictness",
+        choices=MATCHING_STRICTNESS_NAMES,
+        help="override the saved matching strictness for this run",
+    )
     _add_option_flags(apply)
     apply.set_defaults(func=cmd_apply)
 
@@ -484,6 +518,10 @@ def build_parser() -> argparse.ArgumentParser:
     template.add_argument("value", help='for example "{director}- {title} {year}"')
     language = config_sub.add_parser("set-language", help="change the TMDb language")
     language.add_argument("value", help='for example "fa-IR" or "en-US"')
+    strictness = config_sub.add_parser(
+        "set-strictness", help="how confidently a match must score to be checked"
+    )
+    strictness.add_argument("value", choices=MATCHING_STRICTNESS_NAMES)
     config.set_defaults(func=cmd_config)
 
     return parser

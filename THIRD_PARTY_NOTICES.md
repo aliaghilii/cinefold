@@ -22,6 +22,8 @@ are reproduced or referenced below. CineFold uses each of these libraries
 | babelfish | 0.6.1 | BSD-3-Clause |
 | python-dateutil | 4.0.0 | BSD-3-Clause |
 | tzdata | 2026.6 | Apache-2.0 |
+| pymediainfo | 7.0.1 | MIT |
+| MediaInfo (bundled with pymediainfo on Windows) | 25.x | BSD-2-Clause |
 
 Notes on the non-MIT/Apache/BSD entries:
 
@@ -37,6 +39,10 @@ Notes on the non-MIT/Apache/BSD entries:
   Disclaimer (MIT-CMU) and is used unmodified.
 * **customtkinter** is dedicated to the public domain under CC0 1.0 and is
   used unmodified.
+* **pymediainfo** is licensed under the MIT License. Its Windows wheel ships
+  the MediaInfo library, which is licensed under the BSD 2-Clause License
+  (permissive and compatible with MIT). CineFold uses both unmodified and
+  only reads a file's duration; it never bundles or calls ffmpeg/ffprobe.
 
 ## Full text of the GNU Lesser General Public License, version 3
 

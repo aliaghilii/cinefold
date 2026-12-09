@@ -417,7 +417,14 @@ def parse_filename(filename: str) -> ParsedName:
     if not title:
         confidence = 0.0
 
-    return ParsedName(title=title, year=year, confidence=confidence, source=source, raw=filename)
+    return ParsedName(
+        title=title,
+        year=year,
+        confidence=confidence,
+        source=source,
+        raw=filename,
+        country=_normalize_country(guess.get("country")) if isinstance(guess, dict) else None,
+    )
 
 
 # ---------------------------------------------------------------------------
