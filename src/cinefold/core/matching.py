@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
+from cinefold.core.cinemeta import CinemetaClient, id_for_imdb
 from cinefold.core.errors import CineFoldError, TmdbAuthError, TmdbError, TmdbNotFoundError
 from cinefold.core.models import MatchTier, MovieMatch, PlannedAction, PlanStatus, TmdbMovie
 from cinefold.core.naming import detect_quality_tag, render_folder_name, render_movie_filename
@@ -27,6 +28,17 @@ MANUAL_RESULT_LIMIT = 8
 
 _TMDB_MOVIE_PATH = re.compile(r"/movie/(\d+)")
 _TMDB_TV_PATH = re.compile(r"/tv/(\d+)")
+_IMDB_TITLE_PATH = re.compile(r"/title/(tt\d{7,10})", re.IGNORECASE)
+_IMDB_ID = re.compile(r"\b(tt\d{7,10})\b", re.IGNORECASE)
+
+
+def _uses_imdb_ids(tmdb: Any) -> bool:
+    """True when *tmdb* is a provider keyed on IMDb ids (Cinemeta)."""
+    return isinstance(tmdb, CinemetaClient)
+
+
+def _provider_name(tmdb: Any) -> str:
+    return "Cinemeta" if _uses_imdb_ids(tmdb) else "TMDb"
 
 
 @dataclass(frozen=True)
@@ -113,14 +125,36 @@ def parse_tmdb_input(text: str) -> int | None:
     return movie_id if movie_id > 0 else None
 
 
+def parse_imdb_input(text: str) -> int | None:
+    """Return the numeric id for an IMDb id or link (``tt0068646``)."""
+    value = (text or "").strip()
+    if not value:
+        return None
+    found = _IMDB_TITLE_PATH.search(value) or _IMDB_ID.search(value)
+    if found is None:
+        return None
+    movie_id = id_for_imdb(found.group(1))
+    return movie_id if movie_id > 0 else None
+
+
+def parse_movie_input(tmdb: Any, text: str) -> int | None:
+    """Parse a pasted movie id or link for the provider in *tmdb*."""
+    return parse_imdb_input(text) if _uses_imdb_ids(tmdb) else parse_tmdb_input(text)
+
+
 def lookup_movie_input(tmdb: TmdbBrowser, text: str) -> MatchCandidate:
     """Load a single movie from a pasted TMDb id or link.
 
     Raises :class:`CineFoldError` with a message meant for the user when the
     text is not an id, the id does not exist, or TMDb cannot be reached.
     """
-    movie_id = parse_tmdb_input(text)
+    movie_id = parse_movie_input(tmdb, text)
     if movie_id is None:
+        if _uses_imdb_ids(tmdb):
+            raise CineFoldError(
+                "Enter an IMDb movie id or link, for example tt0068646 "
+                "or imdb.com/title/tt0068646."
+            )
         raise CineFoldError(
             "Enter a TMDb movie id or a themoviedb.org movie link, for example 10719."
         )
@@ -129,9 +163,13 @@ def lookup_movie_input(tmdb: TmdbBrowser, text: str) -> MatchCandidate:
     except TmdbAuthError:
         raise
     except TmdbNotFoundError as exc:
-        raise CineFoldError(f"TMDb has no movie with id {movie_id}.") from exc
+        raise CineFoldError(
+            f"{_provider_name(tmdb)} has no movie with id {movie_id}."
+        ) from exc
     except TmdbError as exc:
-        raise CineFoldError(f"TMDb id {movie_id} could not be loaded: {exc}") from exc
+        raise CineFoldError(
+            f"{_provider_name(tmdb)} id {movie_id} could not be loaded: {exc}"
+        ) from exc
     return MatchCandidate(movie=movie, director=_director_or_none(tmdb, movie.tmdb_id))
 
 
@@ -156,6 +194,7 @@ def apply_manual_match(
         year=movie.year,
         original_title=movie.original_title,
         tmdb_id=movie.tmdb_id,
+        imdb_id=getattr(movie, "imdb_id", None),
     )
     options = _options(settings)
     root = action.media.library_root or action.media.path.parent
@@ -255,6 +294,7 @@ def search_tv_candidates(
             original_title=getattr(detail, "original_title", None),
             year=getattr(detail, "year", None),
             poster_path=getattr(detail, "poster_path", None),
+            imdb_id=getattr(detail, "imdb_id", None),
         )
         candidates.append(
             MatchCandidate(
@@ -294,24 +334,39 @@ def parse_tmdb_tv_input(text: str) -> int | None:
     return show_id if show_id > 0 else None
 
 
+def parse_tv_input(tmdb: Any, text: str) -> int | None:
+    """Parse a pasted show id or link for the provider in *tmdb*."""
+    return parse_imdb_input(text) if _uses_imdb_ids(tmdb) else parse_tmdb_tv_input(text)
+
+
 def lookup_tv_input(tmdb: Any, text: str) -> MatchCandidate:
-    show_id = parse_tmdb_tv_input(text)
+    show_id = parse_tv_input(tmdb, text)
     if show_id is None:
+        if _uses_imdb_ids(tmdb):
+            raise CineFoldError(
+                "Enter an IMDb show id or link, for example tt0386676 "
+                "or imdb.com/title/tt0386676."
+            )
         raise CineFoldError("Enter a TMDb TV id or a themoviedb.org tv link, for example 1396.")
     try:
         show = tmdb.get_tv(show_id)
     except TmdbAuthError:
         raise
     except TmdbNotFoundError as exc:
-        raise CineFoldError(f"TMDb has no TV show with id {show_id}.") from exc
+        raise CineFoldError(
+            f"{_provider_name(tmdb)} has no TV show with id {show_id}."
+        ) from exc
     except TmdbError as exc:
-        raise CineFoldError(f"TMDb id {show_id} could not be loaded: {exc}") from exc
+        raise CineFoldError(
+            f"{_provider_name(tmdb)} id {show_id} could not be loaded: {exc}"
+        ) from exc
     movie = TmdbMovie(
         tmdb_id=getattr(show, "tmdb_id", show_id),
         title=getattr(show, "title", ""),
         original_title=getattr(show, "original_title", None),
         year=getattr(show, "year", None),
         poster_path=getattr(show, "poster_path", None),
+        imdb_id=getattr(show, "imdb_id", None),
     )
     return MatchCandidate(
         movie=movie,

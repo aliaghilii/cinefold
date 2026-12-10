@@ -18,14 +18,34 @@ __all__ = [
     "DEFAULT_FOLDER_TEMPLATE",
     "MATCHING_STRICTNESS_LABELS",
     "MATCHING_STRICTNESS_NAMES",
+    "PROVIDER_CINEMETA",
+    "PROVIDER_LABELS",
+    "PROVIDER_NAMES",
+    "PROVIDER_TMDB",
     "Settings",
     "config_dir",
     "mask_api_key",
+    "normalize_provider",
     "validate_template",
 ]
 
 DEFAULT_FOLDER_TEMPLATE = "{director}- {title} {year}"
 CONFIG_FILE_NAME = "config.json"
+
+#: Metadata providers. Cinemeta needs no key and works where TMDb is blocked.
+PROVIDER_CINEMETA = "cinemeta"
+PROVIDER_TMDB = "tmdb"
+PROVIDER_NAMES: tuple[str, ...] = (PROVIDER_CINEMETA, PROVIDER_TMDB)
+PROVIDER_LABELS: dict[str, str] = {
+    PROVIDER_CINEMETA: "Cinemeta (no key needed)",
+    PROVIDER_TMDB: "TMDb (free API key needed)",
+}
+
+
+def normalize_provider(value: object) -> str:
+    """Return a valid provider name, falling back to Cinemeta."""
+    text = str(value or "").strip().casefold()
+    return text if text in PROVIDER_NAMES else PROVIDER_CINEMETA
 
 #: How aggressively a match is accepted without review.
 MATCHING_STRICTNESS_NAMES: tuple[str, ...] = ("cautious", "balanced", "fast")
@@ -70,6 +90,8 @@ def mask_api_key(key: str) -> str:
 class Settings:
     """Everything the user can configure."""
 
+    provider: str = PROVIDER_CINEMETA
+    #: Only used by the TMDb provider; Cinemeta needs no key.
     tmdb_api_key: str = field(default="", repr=False)
     folder_template: str = DEFAULT_FOLDER_TEMPLATE
     actions: ActionOptions = field(default_factory=ActionOptions)
@@ -78,6 +100,8 @@ class Settings:
     season_folder_template: str = "Season {season}"
     season_folder_format: str = "Season {season}"
     matching_strictness: str = "balanced"
+    #: Language requested for the optional CineFold.html info pages (TMDb only).
+    info_language: str = "en-US"
     # Phase C: file-name templates and the separate Movies/TV roots.
     file_template: str = "{title} ({year}) [{quality}]{ext}"
     episode_file_template: str = "{show} - S{season}E{episode} - {episode_title} [{quality}]{ext}"
@@ -126,6 +150,7 @@ class Settings:
     @classmethod
     def _from_mapping(cls, raw: dict) -> Settings:
         settings = cls()
+        settings.provider = normalize_provider(raw.get("provider"))
         key = raw.get("tmdb_api_key", "")
         if isinstance(key, str):
             settings.tmdb_api_key = key.strip()
@@ -150,6 +175,9 @@ class Settings:
         if isinstance(language, str) and language.strip():
             settings.language = language.strip()
         settings.matching_strictness = normalize_strictness(raw.get("matching_strictness"))
+        info_language = raw.get("info_language")
+        if isinstance(info_language, str) and info_language.strip():
+            settings.info_language = info_language.strip()
         for key in (
             "file_template",
             "episode_file_template",

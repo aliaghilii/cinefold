@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from cinefold.core.errors import TmdbAuthError, TmdbError
+from cinefold.core.infopage import INFO_FILE_NAME
 from cinefold.core.library import season_number_from_name
 from cinefold.core.models import (
     ActionType,
@@ -312,6 +313,7 @@ def _candidate_dict(
     """Return the JSON-ready candidate the alternatives picker shows."""
     return {
         "tmdb_id": movie.tmdb_id,
+        "imdb_id": getattr(movie, "imdb_id", None),
         "title": movie.title,
         "year": movie.year,
         "director": director,
@@ -342,7 +344,7 @@ def _resolve(media: MediaFile, tmdb: TmdbLookup, settings: Settings) -> _Resolut
     if not candidates and year is not None:
         candidates = tmdb.search_movies(parsed.title)
     if not candidates:
-        return _Resolution(reason="No TMDb match was found.")
+        return _Resolution(reason="No metadata match was found.")
 
     seen: set[int] = set()
     unique: list[TmdbMovie] = []
@@ -404,7 +406,7 @@ def _resolve(media: MediaFile, tmdb: TmdbLookup, settings: Settings) -> _Resolut
             runner_year = runner_movie.year or "?"
             best_year = best_movie.year or "?"
             reason = (
-                f"Two TMDb movies are equally plausible: "
+                f"Two movies are equally plausible: "
                 f"{best_movie.title} ({best_year}) and {runner_movie.title} ({runner_year})."
             )
 
@@ -428,24 +430,25 @@ def _resolve(media: MediaFile, tmdb: TmdbLookup, settings: Settings) -> _Resolut
             f"picked {best_movie.year or '?'} by {' and '.join(basis)}."
         )
     if year is not None and best_movie.year is not None and best_movie.year != year:
-        warnings.append(f"The name or folder says {year}, but TMDb matched {best_movie.year}.")
+        warnings.append(f"The name or folder says {year}, but the match is {best_movie.year}.")
     if duration is not None:
         if best_movie.runtime is None:
-            warnings.append("The file's runtime could not be compared because TMDb has no runtime.")
+            warnings.append("The file's runtime could not be compared: no runtime is available.")
         elif runtime_matches(duration, best_movie.runtime):
             if year is None:
                 warnings.append(
                     f"No year in the name; picked {best_movie.year or '?'} because the "
-                    f"{duration}-minute runtime matches TMDb ({best_movie.runtime} min)."
+                    f"{duration}-minute runtime matches the metadata ({best_movie.runtime} min)."
                 )
         else:
             warnings.append(
-                f"The file runs {duration} minutes but TMDb's match runs "
+                f"The file runs {duration} minutes but the matched runtime is "
                 f"{best_movie.runtime} minutes."
             )
     hint = normalize_country(parsed.country)
     if hint and best_movie.countries and hint not in best_movie.countries:
-        warnings.append(f"The name hints {hint}, but TMDb lists {', '.join(best_movie.countries)}.")
+        countries_text = ", ".join(best_movie.countries)
+        warnings.append(f"The name hints {hint}, but the match lists {countries_text}.")
     if year is None and duration is None and len(ranked) > 1:
         warnings.append("No year or runtime was available; the closest title match was picked.")
 
@@ -469,7 +472,7 @@ def _resolve(media: MediaFile, tmdb: TmdbLookup, settings: Settings) -> _Resolut
     elif parsed.confidence < MIN_PARSE_CONFIDENCE:
         low_reason = "The file name is hard to parse; check the match before applying."
     elif tier is MatchTier.LOW:
-        low_reason = f"Low TMDb confidence ({best_score:.2f}); check the match before applying."
+        low_reason = f"Low match confidence ({best_score:.2f}); check the match before applying."
     else:
         low_reason = "; ".join(warnings) or "Check the match before applying."
 
@@ -926,6 +929,7 @@ def plan_file(media: MediaFile, settings: Settings, tmdb: TmdbLookup) -> Planned
         year=movie.year,
         original_title=movie.original_title,
         tmdb_id=movie.tmdb_id,
+        imdb_id=getattr(movie, "imdb_id", None),
     )
     separate = options.separate_library
     movies_bucket = sanitize_folder_name(
@@ -972,7 +976,7 @@ def plan_file(media: MediaFile, settings: Settings, tmdb: TmdbLookup) -> Planned
     elif "{director}" in settings.folder_template and not match.director:
         action.status = PlanStatus.REVIEW
         action.tier = MatchTier.LOW
-        action.reason = "TMDb has no director for this movie; the folder name is incomplete."
+        action.reason = "No director is available for this movie; the folder name is incomplete."
     elif action.warnings:
         action.reason = "; ".join(action.warnings)
 
@@ -1078,6 +1082,7 @@ def _show_folder_for(
         year=show_year,
         original_title=show_original,
         tmdb_id=show_tmdb_id,
+        imdb_id=getattr(show, "imdb_id", None),
     )
     options = _options(settings)
     if options.move and options.separate_library and not _is_organized_media(media):
@@ -1181,7 +1186,7 @@ def build_episode_action(
             target=media.path,
             folder_name="",
             status=PlanStatus.REVIEW,
-            reason="The episode number does not exist in TMDb for that season.",
+            reason="The episode number does not exist in the metadata for that season.",
             sidecars=sidecars,
         )
 
@@ -1324,9 +1329,9 @@ def build_episode_action(
         if parsed.confidence < MIN_PARSE_CONFIDENCE:
             action.reason = "The file name is hard to parse; check the match before applying."
         elif ambiguous:
-            action.reason = reason or "Several TMDb shows are equally plausible."
+            action.reason = reason or "Several shows are equally plausible."
         elif not action.reason:
-            action.reason = f"Low TMDb confidence ({score:.2f}); check the match before applying."
+            action.reason = f"Low match confidence ({score:.2f}); check the match before applying."
     elif action.warnings:
         action.reason = "; ".join(action.warnings)
 
@@ -1420,7 +1425,7 @@ def _plan_episode(media, settings, tmdb, parsed, root, sidecars) -> PlannedActio
             target=media.path,
             folder_name="",
             status=PlanStatus.ERROR,
-            reason=resolution.reason or "No TMDb match was found.",
+            reason=resolution.reason or "No metadata match was found.",
             sidecars=sidecars,
             identity=identity.key,
             show_label=identity.label,
@@ -1639,6 +1644,7 @@ def plan_folder_renames(actions: list[PlannedAction], settings: Settings) -> lis
             year=show_match.movie.year,
             original_title=show_match.movie.original_title,
             tmdb_id=show_match.movie.tmdb_id,
+            imdb_id=getattr(show_match.movie, "imdb_id", None),
         )
         if _normalize(folder.name) == _normalize(canonical):
             continue
@@ -1654,13 +1660,118 @@ def plan_folder_renames(actions: list[PlannedAction], settings: Settings) -> lis
                 folder_name=canonical,
                 status=PlanStatus.REVIEW,
                 reason=(
-                    f"The show folder is named '{folder.name}', but TMDb calls the show "
+                    f"The show folder is named '{folder.name}', but the metadata calls the show "
                     f"'{canonical}'. Tick this row only if you want the folder renamed."
                 ),
                 match=show_match,
                 action_type=ActionType.RENAME_FOLDER,
                 show_label=action.show_label,
                 tier=MatchTier.HIGH,
+            )
+        )
+    return items
+
+
+def _info_fallback(kind: str, match: Any, action: PlannedAction) -> dict[str, Any]:
+    """Build a usable page payload when the provider cannot return details."""
+    movie = getattr(match, "movie", None)
+    return {
+        "kind": kind,
+        "title": str(getattr(movie, "title", "") or action.folder_name or ""),
+        "year": getattr(movie, "year", None),
+        "runtime": getattr(movie, "runtime", None),
+        "genres": [],
+        "rating": getattr(movie, "vote_average", None),
+        "plot": "",
+        "director": getattr(match, "director", None),
+        "cast": [],
+        "countries": list(getattr(movie, "countries", ()) or ()),
+        "poster_url": getattr(movie, "poster_path", None),
+        "imdb_id": getattr(movie, "imdb_id", None),
+        "source": "metadata provider",
+        "language": "en-US",
+        "seasons": [],
+    }
+
+
+def plan_info_pages(
+    actions: list[PlannedAction], settings: Settings, tmdb: TmdbLookup
+) -> list[PlannedAction]:
+    """Propose one ``CineFold.html`` page per planned movie or show folder."""
+    options = _options(settings)
+    if not options.info_page or not options.move:
+        return []
+    language = str(getattr(settings, "info_language", "en-US") or "en-US")
+    info_getter = getattr(tmdb, "get_info", None)
+    entries: dict[str, dict[str, Any]] = {}
+    for action in actions:
+        if action.action_type is not ActionType.MOVE:
+            continue
+        will_create = action.status in (PlanStatus.READY, PlanStatus.REVIEW)
+        kind = (
+            "show"
+            if (
+                action.media.kind is MediaKind.EPISODE
+                or action.media.parsed.media_kind is MediaKind.EPISODE
+            )
+            else "movie"
+        )
+        if kind == "show":
+            folder = action.show_folder or action.media.show_folder
+            match = action.show_match
+        else:
+            folder = action.folder
+            match = action.match
+        if folder is None or match is None:
+            continue
+        # New folders are created by the move; existing ones can get a page too.
+        if not will_create and not path_exists(Path(folder)):
+            continue
+        key = str(folder).casefold()
+        if key in entries:
+            continue
+        entries[key] = {"folder": folder, "match": match, "kind": kind, "action": action}
+
+    items: list[PlannedAction] = []
+    for entry in entries.values():
+        folder = entry["folder"]
+        match = entry["match"]
+        kind = entry["kind"]
+        info = None
+        if callable(info_getter):
+            try:
+                info = info_getter(kind, match.movie.tmdb_id, language)
+            except Exception:  # noqa: BLE001 - the page falls back to the match itself
+                info = None
+        if not isinstance(info, dict) or not info:
+            info = _info_fallback(kind, match, entry["action"])
+        info.setdefault("language", language)
+        if kind == "show" and not info.get("seasons"):
+            info["seasons"] = []
+        target = Path(folder) / INFO_FILE_NAME
+        exists = path_exists(target)
+        status = (
+            PlanStatus.REVIEW
+            if entry["action"].status is PlanStatus.REVIEW
+            else PlanStatus.READY
+        )
+        items.append(
+            PlannedAction(
+                media=_synthetic_media(Path(folder), Path(folder), None),
+                folder=Path(folder),
+                target=target,
+                folder_name=Path(folder).name,
+                status=PlanStatus.SKIP if exists else status,
+                reason=(
+                    f"The folder already has a {INFO_FILE_NAME}; it was left untouched."
+                    if exists
+                    else f"Write {INFO_FILE_NAME} with the poster, plot and details."
+                ),
+                match=match,
+                action_type=ActionType.INFO_PAGE,
+                show_label=entry["action"].show_label,
+                tier=MatchTier.HIGH,
+                info=info,
             )
         )
     return items
@@ -1762,7 +1873,8 @@ def build_plan(
 
     renames = plan_folder_renames(actions, settings)
     icons = plan_folder_icons(actions, settings)
-    return actions + renames + icons
+    infos = plan_info_pages(actions, settings, tmdb)
+    return actions + renames + icons + infos
 
 
 def plan_folder(

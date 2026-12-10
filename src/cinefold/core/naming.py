@@ -136,7 +136,7 @@ def validate_template(template: str) -> None:
     """Raise :class:`SettingsError` if *template* is not a usable folder template."""
     if not isinstance(template, str) or not template.strip():
         raise SettingsError("The folder template must not be empty.")
-    allowed = ("director", "title", "year", "original_title", "tmdb_id")
+    allowed = ("director", "title", "year", "original_title", "tmdb_id", "imdb_id")
     fields: set[str] = set()
     for _literal, field_name, format_spec, conversion in Formatter().parse(template):
         if field_name is None:
@@ -161,6 +161,7 @@ def render_folder_name(
     year: int | None = None,
     original_title: str | None = None,
     tmdb_id: int | None = None,
+    imdb_id: str | None = None,
 ) -> str:
     """Render *template* with the given values and sanitize the result.
 
@@ -174,6 +175,7 @@ def render_folder_name(
         "year": "" if year is None else str(year),
         "original_title": original_title or "",
         "tmdb_id": "" if tmdb_id is None else str(tmdb_id),
+        "imdb_id": imdb_id or "",
     }
     try:
         rendered = template.format_map(values)

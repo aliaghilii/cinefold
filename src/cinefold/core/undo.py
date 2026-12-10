@@ -162,6 +162,12 @@ def _restore_entry(entry: dict[str, Any], outcomes: list[UndoOutcome]) -> None:
             _remove_file(Path(icon_file))
         return
 
+    if status == "infoed":
+        entry["undone_status"] = "info-removed"
+        for info_file in entry.get("info_files") or []:
+            _remove_file(Path(info_file))
+        return
+
     if status != "moved":
         entry["undone_status"] = "skipped"
         return
@@ -273,7 +279,7 @@ def undo_run(log_path: Path) -> UndoResult:
         raise UndoError(f"Run log is not valid: {log_path}") from exc
 
     entries = data.get("entries") or []
-    changed_statuses = {"moved", "renamed", "iconed"}
+    changed_statuses = {"moved", "renamed", "iconed", "infoed"}
     moved_entries = [entry for entry in entries if entry.get("status") in changed_statuses]
     already_undone = all(entry.get("undone") for entry in moved_entries)
     if not moved_entries:

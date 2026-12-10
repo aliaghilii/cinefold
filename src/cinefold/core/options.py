@@ -13,6 +13,8 @@ from dataclasses import dataclass, fields
 from enum import StrEnum
 from typing import Any
 
+from cinefold.core.infopage import INFO_FILE_NAME
+
 __all__ = [
     "ActionOptions",
     "OptionsPreset",
@@ -20,7 +22,7 @@ __all__ = [
     "PRESET_NAMES",
 ]
 
-#: The six switches, in the order they are shown in the settings panel.
+#: The switches, in the order they are shown in the settings panel.
 SWITCH_LABELS: dict[str, str] = {
     "move": "Move into organized folders",
     "rename": "Rename files (video + subtitles)",
@@ -28,6 +30,7 @@ SWITCH_LABELS: dict[str, str] = {
     "subtitles": "Move/rename subtitles with their video",
     "quality_tag": "Add quality tag to file names",
     "separate_library": "Separate Movies and TV Shows",
+    "info_page": f"Write an info page ({INFO_FILE_NAME}) in each folder",
     "reorganize_existing": "Reorganize existing (move already organized items)",
 }
 
@@ -78,6 +81,8 @@ class ActionOptions:
     subtitles: bool = True
     quality_tag: bool = True
     separate_library: bool = True
+    #: Opt-in: writes CineFold.html + poster into each organized folder.
+    info_page: bool = False
     reorganize_existing: bool = False
 
     def to_dict(self) -> dict[str, bool]:
@@ -108,6 +113,7 @@ class ActionOptions:
                 subtitles=False,
                 quality_tag=False,
                 separate_library=False,
+                info_page=False,
                 reorganize_existing=False,
             )
         if normalized == OptionsPreset.RENAME_ONLY.value:
@@ -118,6 +124,7 @@ class ActionOptions:
                 subtitles=True,
                 quality_tag=True,
                 separate_library=False,
+                info_page=False,
                 reorganize_existing=False,
             )
         if normalized == OptionsPreset.MOVE_ONLY.value:
@@ -128,6 +135,7 @@ class ActionOptions:
                 subtitles=True,
                 quality_tag=False,
                 separate_library=False,
+                info_page=False,
                 reorganize_existing=False,
             )
         return cls()

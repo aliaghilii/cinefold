@@ -21,6 +21,7 @@ from PIL import Image
 from cinefold.appinfo import APP_DISPLAY_NAME
 from cinefold.core.shows import country_label
 from cinefold.core.tmdb import poster_url
+from cinefold.gui import theme
 from cinefold.gui.match_dialog import POSTER_SIZE, POSTER_TMDB_SIZE, _download_poster
 from cinefold.gui.text import display_text
 
@@ -43,9 +44,10 @@ class AlternativesDialog(ctk.CTkToplevel):
     ) -> None:
         super().__init__(master)
         self.title(f"{APP_DISPLAY_NAME}: alternatives")
-        self.geometry("760x620")
+        self.geometry("760x640")
         self.minsize(600, 420)
         self.transient(master)
+        self.configure(fg_color=theme.BG)
 
         self._candidates = list(candidates)
         self._mode = "tv" if mode == "tv" else "movie"
@@ -58,9 +60,9 @@ class AlternativesDialog(ctk.CTkToplevel):
         self._closed = False
         self._chosen = False
 
-        self._small = ctk.CTkFont(family="Segoe UI", size=11)
-        self._body = ctk.CTkFont(family="Segoe UI", size=13)
-        self._bold = ctk.CTkFont(family="Segoe UI", size=14, weight="bold")
+        self._small = theme.font(11)
+        self._body = theme.font(12)
+        self._bold = theme.font(14, "bold")
 
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=18, pady=(14, 12))
@@ -77,24 +79,23 @@ class AlternativesDialog(ctk.CTkToplevel):
                 "Nothing is written until you press Apply."
             ),
             font=self._small,
-            text_color="#9aa4b2",
+            text_color=theme.MUTED,
             anchor="w",
         ).pack(fill="x", pady=(0, 10))
 
-        self.results = ctk.CTkScrollableFrame(body, fg_color="#1d1e20")
+        self.results = ctk.CTkScrollableFrame(
+            body,
+            fg_color=theme.SURFACE,
+            scrollbar_button_color=theme.BORDER,
+            scrollbar_button_hover_color=theme.SURFACE_HOVER,
+        )
         self.results.pack(fill="both", expand=True)
         self.results.grid_columnconfigure(0, weight=1)
+        theme.track_scrollbar(self.results)
 
         buttons = ctk.CTkFrame(self, fg_color="transparent")
         buttons.pack(fill="x", padx=18, pady=(0, 14))
-        ctk.CTkButton(
-            buttons,
-            text="Close",
-            width=110,
-            fg_color="#3a3d42",
-            hover_color="#484c53",
-            command=self._close,
-        ).pack(side="right")
+        theme.secondary_button(buttons, "Close", self._close, width=110).pack(side="right")
 
         for index, candidate in enumerate(self._candidates):
             self._add_card(index, candidate)
@@ -162,7 +163,7 @@ class AlternativesDialog(ctk.CTkToplevel):
     # -- cards --------------------------------------------------------------
 
     def _add_card(self, index: int, candidate: dict[str, Any]) -> None:
-        card = ctk.CTkFrame(self.results, fg_color="#2b2d31", corner_radius=8)
+        card = ctk.CTkFrame(self.results, fg_color=theme.SURFACE_ALT, corner_radius=10)
         card.pack(fill="x", padx=4, pady=4)
         self._cards[index] = card
 
@@ -171,10 +172,10 @@ class AlternativesDialog(ctk.CTkToplevel):
             text="…",
             width=POSTER_SIZE[0],
             height=POSTER_SIZE[1],
-            fg_color="#1d1e20",
+            fg_color=theme.SURFACE,
             corner_radius=6,
             font=self._small,
-            text_color="#9aa4b2",
+            text_color=theme.MUTED,
         )
         poster.pack(side="left", padx=(8, 10), pady=8)
         card._poster_label = poster  # type: ignore[attr-defined]
@@ -205,26 +206,27 @@ class AlternativesDialog(ctk.CTkToplevel):
             info,
             text=display_text(" · ".join(facts) or "Country, director, and runtime unknown", 90),
             font=self._small,
-            text_color="#9aa4b2",
+            text_color=theme.MUTED,
             anchor="w",
         ).pack(fill="x", pady=(2, 0))
         score = candidate.get("score")
-        footer = f"TMDb id {candidate.get('tmdb_id')}"
+        footer = (
+            f"IMDb {candidate['imdb_id']}"
+            if candidate.get("imdb_id")
+            else f"TMDb id {candidate.get('tmdb_id')}"
+        )
         if isinstance(score, int | float):
             footer += f" · score {score:.2f}"
         ctk.CTkLabel(
             info,
             text=footer,
             font=self._small,
-            text_color="#7c8592",
+            text_color=theme.FAINT,
             anchor="w",
         ).pack(fill="x", pady=(2, 0))
 
-        ctk.CTkButton(
-            card,
-            text="Use this",
-            width=100,
-            command=lambda: self._choose(candidate),
+        theme.primary_button(
+            card, "Use this", lambda: self._choose(candidate), width=100, height=32
         ).pack(side="right", padx=10)
 
     # -- closing ------------------------------------------------------------

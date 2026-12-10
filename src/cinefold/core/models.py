@@ -52,6 +52,7 @@ class ActionType(StrEnum):
     MOVE = "move"
     SET_ICON = "set_icon"
     RENAME_FOLDER = "rename_folder"
+    INFO_PAGE = "info_page"
 
     @property
     def label(self) -> str:
@@ -60,6 +61,7 @@ class ActionType(StrEnum):
             ActionType.MOVE: "Move",
             ActionType.SET_ICON: "Set icon",
             ActionType.RENAME_FOLDER: "Rename folder",
+            ActionType.INFO_PAGE: "Info page",
         }[self]
 
 
@@ -131,6 +133,8 @@ class TmdbMovie:
     countries: tuple[str, ...] = ()
     #: Alternative titles from TMDb, used when the file name is another language.
     alternative_titles: tuple[str, ...] = ()
+    #: IMDb id (``tt0137523``) when the provider is keyed on IMDb ids.
+    imdb_id: str | None = None
 
 
 # Aliases used for TV shows so callers can name them either way.
@@ -150,6 +154,8 @@ class TmdbShow:
     seasons: int | None = None
     #: Alternative titles, used when the file name is in another language.
     alternative_titles: tuple[str, ...] = ()
+    #: IMDb id (``tt0386676``) when the provider is keyed on IMDb ids.
+    imdb_id: str | None = None
 
 
 TmdbSeries = TmdbShow
@@ -194,6 +200,7 @@ class MovieMatch:
         original_title = getattr(movie, "original_title", None)
         return {
             "tmdb_id": tmdb_id,
+            "imdb_id": getattr(movie, "imdb_id", None),
             "title": title,
             "original_title": original_title,
             "year": year,
@@ -248,6 +255,8 @@ class PlannedAction:
     unmatched_subtitles: list[Path] = field(default_factory=list)
     #: True when an already organized item would be reorganized (C4 opt-in).
     reorganize: bool = False
+    #: Payload for an INFO_PAGE action: plot, cast, poster and so on.
+    info: dict[str, Any] | None = None
 
     @property
     def source(self) -> Path:
@@ -279,6 +288,7 @@ class PlannedAction:
             "sidecar_targets": list(self.sidecar_target_names),
             "unmatched_subtitles": [str(path) for path in self.unmatched_subtitles],
             "reorganize": self.reorganize,
+            "info": self.info,
         }
 
 

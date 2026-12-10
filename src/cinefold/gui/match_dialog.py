@@ -26,6 +26,7 @@ from cinefold.core.matching import MatchCandidate
 from cinefold.core.models import TmdbMovie
 from cinefold.core.shows import country_label
 from cinefold.core.tmdb import poster_url
+from cinefold.gui import theme
 from cinefold.gui.text import display_text
 
 #: Size of the poster thumbnails in the result cards, in pixels.
@@ -69,9 +70,10 @@ class ChangeMatchDialog(ctk.CTkToplevel):
         super().__init__(master)
         self._mode = "tv" if mode == "tv" else "movie"
         self.title(f"{APP_DISPLAY_NAME}: change match")
-        self.geometry("820x660")
+        self.geometry("820x680")
         self.minsize(660, 500)
         self.transient(master)
+        self.configure(fg_color=theme.BG)
 
         self._on_choose = on_choose
         self._search = search
@@ -84,9 +86,9 @@ class ChangeMatchDialog(ctk.CTkToplevel):
         self._closed = False
         self._chosen = False
 
-        self._small = ctk.CTkFont(family="Segoe UI", size=11)
-        self._body = ctk.CTkFont(family="Segoe UI", size=13)
-        self._bold = ctk.CTkFont(family="Segoe UI", size=14, weight="bold")
+        self._small = theme.font(11)
+        self._body = theme.font(12)
+        self._bold = theme.font(14, "bold")
 
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=18, pady=(14, 12))
@@ -100,61 +102,62 @@ class ChangeMatchDialog(ctk.CTkToplevel):
             anchor="w",
         ).grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 10))
 
-        ctk.CTkLabel(body, text="Title", font=self._body).grid(row=1, column=0, sticky="w")
-        self.title_entry = ctk.CTkEntry(body, width=320)
+        ctk.CTkLabel(
+            body, text="Title", font=self._body, text_color=theme.MUTED
+        ).grid(row=1, column=0, sticky="w")
+        self.title_entry = theme.entry(body, width=320)
         self.title_entry.insert(0, title or "")
         self.title_entry.grid(row=1, column=1, sticky="ew", padx=(8, 8))
-        self.year_entry = ctk.CTkEntry(body, width=80, placeholder_text="Year")
+        self.year_entry = theme.entry(body, width=80, placeholder="Year")
         if year is not None:
             self.year_entry.insert(0, str(year))
         self.year_entry.grid(row=1, column=2, padx=(0, 8))
-        self.search_button = ctk.CTkButton(body, text="Search", width=100, command=self._on_search)
+        self.search_button = theme.primary_button(
+            body, "Search", self._on_search, width=100, height=32
+        )
         self.search_button.grid(row=1, column=3)
 
-        ctk.CTkLabel(body, text="TMDb id", font=self._body).grid(
-            row=2, column=0, sticky="w", pady=(10, 0)
-        )
-        placeholder = (
-            "TV id or themoviedb.org tv link"
-            if self._mode == "tv"
-            else "Movie id or themoviedb.org movie link"
-        )
-        self.id_entry = ctk.CTkEntry(body, placeholder_text=placeholder)
-        self.id_entry.grid(row=2, column=1, sticky="ew", padx=(8, 8), pady=(10, 0))
-        self.id_button = ctk.CTkButton(
+        ctk.CTkLabel(
             body,
-            text="Use id",
-            width=100,
-            fg_color="#3a3d42",
-            hover_color="#484c53",
-            command=self._on_use_id,
+            text="Show id" if self._mode == "tv" else "Movie id",
+            font=self._body,
+            text_color=theme.MUTED,
+        ).grid(row=2, column=0, sticky="w", pady=(10, 0))
+        placeholder = (
+            "tt0386676 or themoviedb.org tv link"
+            if self._mode == "tv"
+            else "tt0068646 or themoviedb.org movie link"
+        )
+        self.id_entry = theme.entry(body, placeholder=placeholder)
+        self.id_entry.grid(row=2, column=1, sticky="ew", padx=(8, 8), pady=(10, 0))
+        self.id_button = theme.secondary_button(
+            body, "Use id", self._on_use_id, width=100, height=32
         )
         self.id_button.grid(row=2, column=2, columnspan=2, sticky="w", pady=(10, 0))
 
         self.status_label = ctk.CTkLabel(
-            body, text="", font=self._small, text_color="#9aa4b2", anchor="w"
+            body, text="", font=self._small, text_color=theme.MUTED, anchor="w"
         )
         self.status_label.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(8, 0))
 
-        self.results = ctk.CTkScrollableFrame(body, fg_color="#1d1e20")
+        self.results = ctk.CTkScrollableFrame(
+            body,
+            fg_color=theme.SURFACE,
+            scrollbar_button_color=theme.BORDER,
+            scrollbar_button_hover_color=theme.SURFACE_HOVER,
+        )
         self.results.grid(row=5, column=0, columnspan=4, sticky="nsew", pady=(8, 0))
         self.results.grid_columnconfigure(0, weight=1)
+        theme.track_scrollbar(self.results)
         self._set_status(
-            "Search TMDb for the right show, or paste its id."
+            "Search for the right show, or paste its id."
             if self._mode == "tv"
-            else "Search TMDb for the right movie, or paste its id."
+            else "Search for the right movie, or paste its id."
         )
 
         buttons = ctk.CTkFrame(self, fg_color="transparent")
         buttons.pack(fill="x", padx=18, pady=(0, 14))
-        ctk.CTkButton(
-            buttons,
-            text="Close",
-            width=110,
-            fg_color="#3a3d42",
-            hover_color="#484c53",
-            command=self._close,
-        ).pack(side="right")
+        theme.secondary_button(buttons, "Close", self._close, width=110).pack(side="right")
 
         self.title_entry.bind("<Return>", lambda _event: self._on_search())
         self.year_entry.bind("<Return>", lambda _event: self._on_search())
@@ -214,7 +217,7 @@ class ChangeMatchDialog(ctk.CTkToplevel):
 
     def _start_search(self, title: str, year: int | None) -> None:
         self._set_loading(True)
-        self._set_status("Searching TMDb…")
+        self._set_status("Searching…")
         threading.Thread(target=self._search_worker, args=(title, year), daemon=True).start()
         self._start_polling()
 
@@ -228,7 +231,7 @@ class ChangeMatchDialog(ctk.CTkToplevel):
         except CineFoldError as exc:
             self._events.put(("error", str(exc)))
         except Exception as exc:  # noqa: BLE001 - never lose a worker silently
-            self._events.put(("error", f"Unexpected error while searching TMDb: {exc}"))
+            self._events.put(("error", f"Unexpected error while searching: {exc}"))
         else:
             self._events.put(("results", results))
 
@@ -249,16 +252,16 @@ class ChangeMatchDialog(ctk.CTkToplevel):
         text = self.id_entry.get().strip()
         if not text:
             self._set_status(
-                "Paste a TMDb TV id or link first."
+                "Paste a show id or link first."
                 if self._mode == "tv"
-                else "Paste a TMDb movie id or link first.",
+                else "Paste a movie id or link first.",
                 error=True,
             )
             self.id_entry.focus_set()
             return
         self._set_loading(True)
         self._set_status(
-            "Loading the show from TMDb…" if self._mode == "tv" else "Loading the movie from TMDb…"
+            "Loading the show…" if self._mode == "tv" else "Loading the movie…"
         )
         threading.Thread(target=self._lookup_worker, args=(text,), daemon=True).start()
         self._start_polling()
@@ -310,16 +313,16 @@ class ChangeMatchDialog(ctk.CTkToplevel):
     def _show_results(self, results: list[tuple[MatchCandidate, bytes | None]]) -> None:
         self._clear_results()
         if not results:
-            self._set_status("TMDb returned no results. Try another spelling or clear the year.")
+            self._set_status("No results. Try another spelling or clear the year.")
             ctk.CTkLabel(
                 self.results,
-                text="No TMDb results.",
+                text="No results.",
                 font=self._body,
-                text_color="#9aa4b2",
+                text_color=theme.MUTED,
             ).pack(padx=12, pady=24)
             return
         target = "show" if self._mode == "tv" else "movie"
-        self._set_status(f"{len(results)} TMDb result(s). Pick the right {target}.")
+        self._set_status(f"{len(results)} result(s). Pick the right {target}.")
         for candidate, data in results:
             self._add_card(candidate, data)
 
@@ -330,7 +333,7 @@ class ChangeMatchDialog(ctk.CTkToplevel):
 
     def _add_card(self, candidate: MatchCandidate, data: bytes | None) -> None:
         movie = candidate.movie
-        card = ctk.CTkFrame(self.results, fg_color="#2b2d31", corner_radius=8)
+        card = ctk.CTkFrame(self.results, fg_color=theme.SURFACE_ALT, corner_radius=10)
         card.pack(fill="x", padx=4, pady=4)
 
         image = self._make_image(data)
@@ -340,10 +343,10 @@ class ChangeMatchDialog(ctk.CTkToplevel):
             image=image,
             width=POSTER_SIZE[0],
             height=POSTER_SIZE[1],
-            fg_color="#1d1e20",
+            fg_color=theme.SURFACE,
             corner_radius=6,
             font=self._small,
-            text_color="#9aa4b2",
+            text_color=theme.MUTED,
             wraplength=POSTER_SIZE[0] - 8,
         )
         poster.pack(side="left", padx=(8, 10), pady=8)
@@ -371,22 +374,23 @@ class ChangeMatchDialog(ctk.CTkToplevel):
             info,
             text=display_text(" · ".join(details), 90),
             font=self._small,
-            text_color="#9aa4b2",
+            text_color=theme.MUTED,
             anchor="w",
         ).pack(fill="x", pady=(2, 0))
         ctk.CTkLabel(
             info,
-            text=f"TMDb id {movie.tmdb_id}",
+            text=(
+                f"IMDb {movie.imdb_id}"
+                if getattr(movie, "imdb_id", None)
+                else f"TMDb id {movie.tmdb_id}"
+            ),
             font=self._small,
-            text_color="#7c8592",
+            text_color=theme.FAINT,
             anchor="w",
         ).pack(fill="x", pady=(2, 0))
 
-        ctk.CTkButton(
-            card,
-            text="Use this",
-            width=100,
-            command=lambda: self._choose(candidate),
+        theme.primary_button(
+            card, "Use this", lambda: self._choose(candidate), width=100, height=32
         ).pack(side="right", padx=10)
 
     def _make_image(self, data: bytes | None) -> ctk.CTkImage | None:
@@ -413,7 +417,7 @@ class ChangeMatchDialog(ctk.CTkToplevel):
     def _set_status(self, text: str, *, error: bool = False) -> None:
         self.status_label.configure(
             text=display_text(text, 140),
-            text_color="#ff9b9b" if error else "#9aa4b2",
+            text_color=theme.DANGER if error else theme.MUTED,
         )
 
     def _set_loading(self, loading: bool) -> None:

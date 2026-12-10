@@ -150,7 +150,7 @@ def test_no_match_is_an_error(tmp_path: Path, settings: Settings) -> None:
     video = write_media(folder, FRENZY)
     action = plan_file(media(video), settings, FakeTmdb())
     assert action.status is PlanStatus.ERROR
-    assert "No TMDb match" in action.reason
+    assert "No metadata match" in action.reason
 
 
 def test_tmdb_failure_marks_the_file_as_error(tmp_path: Path, settings: Settings) -> None:

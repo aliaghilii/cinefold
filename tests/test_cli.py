@@ -119,10 +119,10 @@ def test_undo_list(
 def test_missing_api_key_is_reported(
     movies: Path, config_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    Settings().save()
+    Settings(provider="tmdb").save()
 
     assert cli.main(["preview", str(movies)]) == 1
-    assert "No TMDb API key" in capsys.readouterr().err
+    assert "needs a free API key" in capsys.readouterr().err
 
 
 def test_missing_folder_is_reported(
