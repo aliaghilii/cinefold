@@ -12,6 +12,7 @@ import getpass
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from cinefold.appinfo import APP_DESCRIPTION, APP_NAME, APP_VERSION
 from cinefold.core.errors import CineFoldError, SettingsError, TmdbAuthError
@@ -27,15 +28,17 @@ from cinefold.core.matching import (
 from cinefold.core.models import ActionType, MatchTier, PlannedAction, PlanStatus
 from cinefold.core.options import ActionOptions
 from cinefold.core.planner import build_plan, summarize
+from cinefold.core.providers import client_is_ready, create_client, provider_label, provider_name
 from cinefold.core.runlog import runs_dir
 from cinefold.core.settings import (
     MATCHING_STRICTNESS_NAMES,
+    PROVIDER_NAMES,
     Settings,
     mask_api_key,
+    normalize_provider,
     normalize_strictness,
 )
 from cinefold.core.shows import find_group, group_actions
-from cinefold.core.tmdb import TmdbClient
 from cinefold.core.undo import UndoError, list_runs, undo_last, undo_run
 
 STATUS_WIDTH = 7
@@ -62,19 +65,16 @@ def _fit(text: str, width: int) -> str:
     return text[: width - 1] + "…"
 
 
-def _make_client(settings: Settings) -> TmdbClient:
-    return TmdbClient(settings.tmdb_api_key, language=settings.language)
+def _make_client(settings: Settings) -> Any:
+    return create_client(settings)
 
 
 def _require_key(settings: Settings) -> bool:
-    if settings.tmdb_api_key:
+    """Return False when the configured provider cannot run yet."""
+    ready, message = client_is_ready(settings)
+    if ready:
         return True
-    print("No TMDb API key is configured.", file=sys.stderr)
-    print(
-        "Get a free key at https://www.themoviedb.org/settings/api, then run:\n"
-        "  cinefold config set-key",
-        file=sys.stderr,
-    )
+    print(message, file=sys.stderr)
     return False
 
 
@@ -132,7 +132,7 @@ def _print_plan(actions: list[PlannedAction]) -> None:
 def _plan_actions(
     root: Path,
     settings: Settings,
-    tmdb: TmdbClient,
+    tmdb: Any,
     recursive: bool | None,
 ) -> tuple[list[PlannedAction], ScanResult]:
     """Scan *root* with the chosen recursion and build the plan."""
@@ -147,9 +147,9 @@ def _apply_match_show_overrides(
     actions: list[PlannedAction],
     specs: list[str] | None,
     settings: Settings,
-    tmdb: TmdbClient,
+    tmdb: Any,
 ) -> list[PlannedAction]:
-    """Re-plan whole show groups named by ``--match-show GROUP=TMDB_TV_ID``."""
+    """Re-plan whole show groups named by ``--match-show GROUP=SHOW_ID``."""
     if not specs:
         return actions
     updated = list(actions)
@@ -158,7 +158,7 @@ def _apply_match_show_overrides(
         target = target.strip().strip('"')
         value = value.strip().strip('"')
         if not separator or not target or not value:
-            raise CineFoldError(f"Bad --match-show value {spec!r}; use GROUP_OR_FILE=TMDB_TV_ID.")
+            raise CineFoldError(f"Bad --match-show value {spec!r}; use GROUP_OR_FILE=SHOW_ID.")
         groups = group_actions(updated)
         group = find_group(groups, target)
         if group is None:
@@ -186,9 +186,9 @@ def _apply_match_overrides(
     actions: list[PlannedAction],
     specs: list[str] | None,
     settings: Settings,
-    tmdb: TmdbClient,
+    tmdb: Any,
 ) -> list[PlannedAction]:
-    """Re-plan the files named in ``--match FILE=TMDB_ID`` specifications."""
+    """Re-plan the files named in ``--match FILE=MOVIE_ID`` specifications."""
     if not specs:
         return actions
     updated = list(actions)
@@ -395,6 +395,7 @@ def cmd_config(args: argparse.Namespace) -> int:
     settings = Settings.load()
     if args.config_command == "show":
         print(f"Config file:     {settings.default_path()}")
+        print(f"Metadata:        {provider_label(settings)}")
         print(f"TMDb API key:    {mask_api_key(settings.tmdb_api_key)}")
         print(f"Folder template: {settings.folder_template}")
         print(f"Folder icons:    {'on' if settings.set_folder_icon else 'off'}")
@@ -416,6 +417,17 @@ def cmd_config(args: argparse.Namespace) -> int:
         settings.tmdb_api_key = key
         path = settings.save()
         print(f"Saved TMDb API key ({mask_api_key(key)}) to {path}")
+        if provider_name(settings) != "tmdb":
+            print(
+                f"The current provider is {provider_label(settings)}; the key is only used "
+                "by the TMDb provider. Switch with `cinefold config set-provider tmdb`."
+            )
+        return 0
+    if args.config_command == "set-provider":
+        settings.provider = normalize_provider(args.value)
+        path = settings.save()
+        print(f"Metadata provider set to: {provider_label(settings)}")
+        print(f"Saved to {path}")
         return 0
     if args.config_command == "set-template":
         settings.folder_template = args.value
@@ -471,14 +483,14 @@ def build_parser() -> argparse.ArgumentParser:
     preview.add_argument(
         "--match",
         action="append",
-        metavar="FILE=TMDB_ID",
-        help="use a specific TMDb movie for one file (repeatable)",
+        metavar="FILE=MOVIE_ID",
+        help="use a specific movie id for one file (TMDb id or IMDb tt id; repeatable)",
     )
     preview.add_argument(
         "--match-show",
         action="append",
-        metavar="GROUP_OR_FILE=TMDB_TV_ID",
-        help="use a specific TMDb show for a whole show group (repeatable)",
+        metavar="GROUP_OR_FILE=SHOW_ID",
+        help="use a specific show id for a whole show group (TMDb or IMDb id; repeatable)",
     )
     preview.add_argument(
         "--recursive",
@@ -509,14 +521,14 @@ def build_parser() -> argparse.ArgumentParser:
     apply.add_argument(
         "--match",
         action="append",
-        metavar="FILE=TMDB_ID",
-        help="use a specific TMDb movie for one file (repeatable)",
+        metavar="FILE=MOVIE_ID",
+        help="use a specific movie id for one file (TMDb id or IMDb tt id; repeatable)",
     )
     apply.add_argument(
         "--match-show",
         action="append",
-        metavar="GROUP_OR_FILE=TMDB_TV_ID",
-        help="use a specific TMDb show for a whole show group (repeatable)",
+        metavar="GROUP_OR_FILE=SHOW_ID",
+        help="use a specific show id for a whole show group (TMDb or IMDb id; repeatable)",
     )
     apply.add_argument(
         "--recursive",
@@ -550,11 +562,18 @@ def build_parser() -> argparse.ArgumentParser:
     config = subparsers.add_parser("config", help="view or change settings")
     config_sub = config.add_subparsers(dest="config_command", required=True)
     config_sub.add_parser("show", help="print the current settings")
-    key = config_sub.add_parser("set-key", help="store your TMDb API key")
+    provider = config_sub.add_parser("set-provider", help="choose the metadata provider")
+    provider.add_argument(
+        "value",
+        choices=PROVIDER_NAMES,
+        help="cinemeta (no key, works where TMDb is blocked) or tmdb (free API key)",
+    )
+    provider.set_defaults(config_command="set-provider")
+    key = config_sub.add_parser("set-key", help="store a TMDb API key (TMDb provider only)")
     key.set_defaults(config_command="set-key")
     template = config_sub.add_parser("set-template", help="change the folder name template")
     template.add_argument("value", help='for example "{director}- {title} {year}"')
-    language = config_sub.add_parser("set-language", help="change the TMDb language")
+    language = config_sub.add_parser("set-language", help="change the TMDb language (TMDb only)")
     language.add_argument("value", help='for example "fa-IR" or "en-US"')
     strictness = config_sub.add_parser(
         "set-strictness", help="how confidently a match must score to be checked"
@@ -575,7 +594,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Settings error: {exc}", file=sys.stderr)
         return 1
     except TmdbAuthError as exc:
-        print(f"TMDb: {exc}", file=sys.stderr)
+        print(f"Metadata provider: {exc}", file=sys.stderr)
         return 1
     except CineFoldError as exc:
         print(f"Error: {exc}", file=sys.stderr)

@@ -131,6 +131,8 @@ class TmdbMovie:
     countries: tuple[str, ...] = ()
     #: Alternative titles from TMDb, used when the file name is another language.
     alternative_titles: tuple[str, ...] = ()
+    #: IMDb id (``tt0137523``) when the provider is keyed on IMDb ids.
+    imdb_id: str | None = None
 
 
 # Aliases used for TV shows so callers can name them either way.
@@ -150,6 +152,8 @@ class TmdbShow:
     seasons: int | None = None
     #: Alternative titles, used when the file name is in another language.
     alternative_titles: tuple[str, ...] = ()
+    #: IMDb id (``tt0386676``) when the provider is keyed on IMDb ids.
+    imdb_id: str | None = None
 
 
 TmdbSeries = TmdbShow
@@ -194,6 +198,7 @@ class MovieMatch:
         original_title = getattr(movie, "original_title", None)
         return {
             "tmdb_id": tmdb_id,
+            "imdb_id": getattr(movie, "imdb_id", None),
             "title": title,
             "original_title": original_title,
             "year": year,

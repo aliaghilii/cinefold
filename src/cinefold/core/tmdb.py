@@ -29,9 +29,15 @@ CACHE_TTL_SECONDS = 30 * 24 * 60 * 60
 
 
 def poster_url(poster_path: str | None, size: str = "w500") -> str | None:
-    """Build a full image URL for a TMDb ``poster_path``."""
+    """Build a full image URL for a provider poster.
+
+    TMDb returns a relative ``poster_path``; Cinemeta returns an absolute URL.
+    Absolute URLs are returned unchanged, so both providers share this helper.
+    """
     if not poster_path:
         return None
+    if poster_path.startswith(("http://", "https://")):
+        return poster_path
     return f"{IMAGE_BASE_URL}/{size}{poster_path}"
 
 

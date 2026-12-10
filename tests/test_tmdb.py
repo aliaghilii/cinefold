@@ -235,6 +235,9 @@ def test_poster_url() -> None:
     assert poster_url(None) is None
     assert poster_url("/abc.jpg") == "https://image.tmdb.org/t/p/w500/abc.jpg"
     assert poster_url("/abc.jpg", "original") == "https://image.tmdb.org/t/p/original/abc.jpg"
+    # Cinemeta returns absolute URLs; they must pass through untouched.
+    absolute = "https://images.metahub.space/poster/medium/tt0111161/img"
+    assert poster_url(absolute) == absolute
 
 
 def test_movie_details_parse_runtime_and_countries(tmp_path: Path) -> None:

@@ -251,6 +251,7 @@ def score_show(identity: ShowIdentity, show: Any) -> float:
 def _candidate_entry(show: Any, score: float = 0.0) -> dict[str, Any]:
     return {
         "tmdb_id": getattr(show, "tmdb_id", None),
+        "imdb_id": getattr(show, "imdb_id", None),
         "title": getattr(show, "title", ""),
         "year": _show_year(show),
         "director": None,
@@ -312,7 +313,7 @@ def resolve_show(identity: ShowIdentity, tmdb: ShowLookup) -> ShowResolution:
             candidates = []
     if not candidates:
         resolution = ShowResolution(
-            identity=identity, reason="No TMDb match was found for this show."
+            identity=identity, reason="No match was found for this show."
         )
         cache[identity.key] = resolution
         return resolution
@@ -341,7 +342,7 @@ def resolve_show(identity: ShowIdentity, tmdb: ShowLookup) -> ShowResolution:
         ) != getattr(best, "tmdb_id", None):
             ambiguous = True
             reason = (
-                "Several TMDb shows are equally plausible; pick the right one with Change match."
+                "Several shows are equally plausible; pick the right one with Change match."
             )
 
     warnings: list[str] = []
@@ -372,9 +373,9 @@ def resolve_show(identity: ShowIdentity, tmdb: ShowLookup) -> ShowResolution:
             f"picked {best_year or '?'} by {basis}."
         )
     if identity.year is not None and best_year is not None and best_year != identity.year:
-        warnings.append(f"The name or folder says {identity.year}, but TMDb matched {best_year}.")
+        warnings.append(f"The name or folder says {identity.year}, but the match is {best_year}.")
     if hint and best_countries and hint not in best_countries:
-        warnings.append(f"The name hints {hint}, but TMDb lists {', '.join(best_countries)}.")
+        warnings.append(f"The name hints {hint}, but the match lists {', '.join(best_countries)}.")
     if identity.year is None and not hint and len(ranked) > 1:
         warnings.append("No year or country was available; the closest show name was picked.")
 

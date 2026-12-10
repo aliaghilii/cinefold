@@ -6,9 +6,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/aliaghilii/cinefold?label=release)](https://github.com/aliaghilii/cinefold/releases/latest)
 
-**CineFold turns a flat folder of messy movie files into clean movie folders, named from TMDb metadata, with the poster as the folder icon.**
+**CineFold turns a flat folder of messy movie files into clean movie folders, named from online movie metadata, with the poster as the folder icon.**
 
-Release tags, group names, and random suffixes make a movie collection hard to browse. CineFold reads each file name, finds the movie on TMDb, creates a folder such as `Alfred Hitchcock- Frenzy 1972`, moves the video and its matching subtitles inside, and gives the folder its poster.
+Release tags, group names, and random suffixes make a movie collection hard to browse. CineFold reads each file name, finds the movie, creates a folder such as `Alfred Hitchcock- Frenzy 1972`, moves the video and its matching subtitles inside, and gives the folder its poster. Metadata comes from **Cinemeta** by default, so no API key or proxy is needed; **TMDb** is available as an optional provider if you already have a key.
 
 ```text
 Frenzy.1972.720p.BRrip.x264.YIFY.Sermovie.mkv
@@ -32,7 +32,7 @@ It is a small Windows desktop app with a GUI and a CLI. It previews every change
 - [Why CineFold](#why-cinefold)
 - [Features](#features)
 - [Install](#install)
-- [Get a free TMDb API key](#get-a-free-tmdb-api-key)
+- [Metadata providers](#metadata-providers)
 - [Quick start](#quick-start)
 - [Choosing what CineFold does](#choosing-what-cinefold-does)
 - [TV series libraries](#tv-series-libraries)
@@ -51,7 +51,7 @@ A folder full of `Movie.Name.2019.1080p.BluRay.x264-GROUP.mkv` files is technica
 
 CineFold does the repetitive part while keeping you in control:
 
-1. It reads the file name and looks up the movie on TMDb.
+1. It reads the file name and looks up the movie in the metadata provider (Cinemeta by default).
 2. It shows a plan first. A scan never changes a file.
 3. Only confident matches are selected. Anything uncertain is marked for review.
 4. You approve the moves. Existing files and folders are never overwritten.
@@ -60,7 +60,8 @@ CineFold does the repetitive part while keeping you in control:
 ## Features
 
 - **Messy name parsing.** Handles release tags, group names, years, and multi-word titles. `guessit` is combined with a fallback parser for names it truncates.
-- **TMDb metadata.** Uses the localized title, original title, year, director, TMDb id, and poster.
+- **Keyless metadata.** Uses the title, year, director, IMDb id, runtime, country, and poster from Cinemeta by default. Switch to TMDb in Settings if you want its localized titles and have a free API key.
+- **Works where TMDb is blocked.** Cinemeta is served from a CDN and needs no account, so the app is usable without a proxy.
 - **Clean folders and file names.** Creates a folder from a template, moves the video in, and renames it to `{title} ({year}) [{quality}]{ext}` (episodes: `{show} - S{season}E{episode} - {episode_title} [{quality}]{ext}`). Missing template tokens collapse with their separators, the quality tag can be switched off, and two qualities of one movie coexist in one folder.
 - **Folders as units.** A download folder holding one video moves as a whole: subtitles, `Subs/` contents, `.nfo`, posters and unknown extras travel together, nothing is deleted, and Undo restores the folder name, the file names, and the locations.
 - **Subtitle pairing and language names.** Subtitles are paired by shared stem, title+year, `SxxEyy`, or a `Subs/` subfolder (`.srt .ass .ssa .sub .idx .vtt`; `.sub` stays with `.idx`). Language tags are normalized to ISO codes (`farsi → fa`, `eng → en`, …) with `.forced`/`.hi` flags kept, orphans without a strong match stay put and are reported, and several same-language subtitles get numeric suffixes instead of overwriting.
@@ -73,19 +74,19 @@ CineFold does the repetitive part while keeping you in control:
 - **Action switches.** Each kind of change (move, rename, icons, subtitles, quality tag) can be switched off in Settings or with `--only`/`--no-*`; a switched-off action is never planned.
 - **Preview first.** The GUI and `cinefold preview` are read-only.
 - **Review before applying.** `READY`, `REVIEW`, `SKIP`, and `ERROR` rows make uncertainty visible instead of guessing silently.
-- **Manual match picker.** For any `READY`, `REVIEW`, or `ERROR` row, **Change match…** searches TMDb, lists up to eight results with poster, title, year, and director, and accepts a pasted TMDb movie id or link. The row is re-planned and stays unchecked until you tick it. **Alternatives (n)** does the same with the candidates already found, in one click.
+- **Manual match picker.** For any `READY`, `REVIEW`, or `ERROR` row, **Change match…** searches the provider, lists up to eight results with poster, title, year, and director, and accepts a pasted id or link (`tt0068646` or an IMDb/TMDb link). The row is re-planned and stays unchecked until you tick it. **Alternatives (n)** does the same with the candidates already found, in one click.
 - **Safe by default.** Never overwrites a file or folder. Every apply run that moves a file writes a JSON log.
 - **Undo.** Restores the files moved by a run and removes only the icon files and empty folders that run created.
 - **GUI and CLI.** The desktop app is for browsing and reviewing; the CLI is for repeatable runs and scripting.
 - **Custom templates.** Choose the folder name format, for example `{title} ({year})`.
 - **Unicode and long paths.** Persian and other Unicode names are supported, and file operations are long-path aware.
-- **Local only.** No telemetry. CineFold contacts TMDb for metadata and posters; responses are cached locally.
+- **Local only.** No telemetry. CineFold contacts only the selected metadata provider for metadata and posters; responses are cached locally.
 
 ## Install
 
 > Prebuilt Windows builds are published on the [Releases](https://github.com/aliaghilii/cinefold/releases) page. CineFold is at `0.3.0-dev` alpha. If the Releases page has no build yet, use [Run from source](#run-from-source).
 
-Requirements: **Windows 10 or later** and a free TMDb API key.
+Requirements: **Windows 10 or later**. No account or API key is needed with the default Cinemeta provider.
 
 ### Installer
 
@@ -142,13 +143,32 @@ Python 3.11 or later is required.
 | --- | --- |
 | Settings and API key | `%APPDATA%\CineFold\config.json` |
 | Undo logs | `%APPDATA%\CineFold\runs\` |
+| Cinemeta cache | `%APPDATA%\CineFold\cache\cinemeta\` |
 | TMDb cache | `%APPDATA%\CineFold\cache\tmdb\` |
 
 The configuration file stores the API key in plain text. Keep it private and never commit it.
 
-## Get a free TMDb API key
+## Metadata providers
 
-CineFold needs a TMDb API key. It is free for personal use.
+CineFold can read metadata from two providers.
+
+| Provider | Key | Notes |
+| --- | --- | --- |
+| **Cinemeta** (default) | none | IMDb-keyed movies and shows with episodes, director, runtime, country, and posters. Reachable where TMDb is blocked and cached by a CDN. |
+| **TMDb** (optional) | free API key | Localized titles, alternative titles, and per-season posters. Useful if you already have a key and want Persian or other localized names. |
+
+Switch in **Settings → Metadata provider**, or from the CLI:
+
+```bash
+cinefold config set-provider cinemeta
+cinefold config set-provider tmdb
+```
+
+With Cinemeta no key is stored, so nothing sensitive lives in the config file. The TMDb sections below are only needed if you choose that provider.
+
+## Get a free TMDb API key (optional)
+
+Only the TMDb provider needs a key. It is free for personal use.
 
 1. Create an account at [themoviedb.org](https://www.themoviedb.org/signup) and verify your email address.
 2. Sign in, open your profile menu, and go to **Settings**.
@@ -158,7 +178,7 @@ CineFold needs a TMDb API key. It is free for personal use.
    - **Type of use:** personal
    - **Application name:** CineFold
    - **Application URL:** `https://github.com/aliaghilii/cinefold`
-   - **Application summary:** a desktop tool that organizes local movie files using TMDb metadata
+   - **Application summary:** a desktop tool that organizes local movie files using movie metadata
 6. Submit the form and copy the **API Key (v3 auth)** value.
 7. Save the key in CineFold:
 
@@ -174,7 +194,7 @@ Test it with a read-only preview:
 cinefold preview "D:\Movies"
 ```
 
-TMDb occasionally changes the labels on that page. Look for the API section under account settings if the wording is different.
+TMDb occasionally changes the labels on that page. Look for the API section under account settings if the wording is different. After saving the key, set the provider to TMDb with `cinefold config set-provider tmdb`.
 
 ## Quick start
 
@@ -188,12 +208,12 @@ cinefold-gui
 
 Or launch **CineFold** from the Start menu.
 
-1. Open **Settings**, paste your TMDb API key, and click **Save**. The **Actions** section decides what CineFold may plan; the default preset does everything.
+1. Open **Settings** and check **Metadata provider** (Cinemeta is ready as-is; TMDb needs a key pasted above it). Click **Save**. The **Actions** section decides what CineFold may plan; the default preset does everything.
 2. Choose the root folder, for example `D:\Movies` or a library such as `D:\Series`. The label next to **Include subfolders** shows the detected layout: a library with several shows, a single show, a single season, or a flat folder.
 3. Leave **Include subfolders** on for a series library; it is switched on automatically for series-looking folders and off for a flat movie folder.
-4. Click **Scan**. Nothing is moved; CineFold only reads the folder and queries TMDb.
+4. Click **Scan**. Nothing is moved; CineFold only reads the folder and queries the metadata provider.
 5. Review the table. **READY** rows are selected. **REVIEW** rows are not selected. Episodes appear under a show header with their episode count.
-6. Double-click a row to see the parsed title, TMDb match, score, and target folder. If the match is wrong, select the row, or a show header, and click **Change match…**.
+6. Double-click a row to see the parsed title, the match, its score, and the target folder. If the match is wrong, select the row, or a show header, and click **Change match…**.
 7. Tick a **REVIEW** row (or a row you changed by hand) only when the match is correct. Ticking it approves that row for this run.
 8. Click **Apply selected** and confirm. Tick the icon-only rows to set the show and season folder posters of a library that is already organized.
 9. If the result is wrong, click **Undo last run**.
@@ -212,14 +232,14 @@ cinefold apply "D:\Movies" --yes
 # Apply confident matches and approve every REVIEW row
 cinefold apply "D:\Movies" --yes --include-review
 
-# Override the match for one file with a TMDb movie id
-cinefold apply "D:\Movies" --yes --match "Frenzy.1972.720p.BRrip.x264.YIFY.Sermovie.mkv=573"
+# Override the match for one file with a movie id (IMDb tt id or TMDb id)
+cinefold apply "D:\Movies" --yes --match "Frenzy.1972.720p.BRrip.x264.YIFY.Sermovie.mkv=tt0067116"
 
 # Organize a nested series library (recursion is on by default for it)
 cinefold preview "D:\Series"
 
-# Pick one TMDb show for a whole group of episodes
-cinefold apply "D:\Series" --yes --match-show "The Office=2996"
+# Pick one show for a whole group of episodes
+cinefold apply "D:\Series" --yes --match-show "The Office=tt0386676"
 
 # Only look at the chosen folder, never its subfolders
 cinefold preview "D:\Series" --no-recursive
@@ -249,7 +269,7 @@ cinefold undo
 | `cinefold apply "D:\Movies"` | Dry run: shows the plan, moves nothing. |
 | `cinefold apply "D:\Movies" --yes` | Applies `READY` rows. |
 | `cinefold apply "D:\Movies" --yes --include-review` | Also applies `REVIEW` rows. |
-| `cinefold apply "D:\Movies" --match "FILE=TMDB_ID"` | Uses that TMDb movie for one file; repeatable. Works with `preview` too. |
+| `cinefold apply "D:\Movies" --match "FILE=MOVIE_ID"` | Uses that movie (IMDb `tt…` or TMDb id) for one file; repeatable. Works with `preview` too. |
 | `cinefold apply "D:\Movies" --yes --no-icon` | Applies without setting folder icons. |
 | `cinefold apply "D:\Series" --yes --only icons` | Sets only folder icons; no moves, no renames. |
 | `cinefold preview "D:\Series" --only rename` | Renames files in place, without moving them. |
@@ -259,14 +279,15 @@ cinefold undo
 | `cinefold refresh-icons "D:\Movies"` | Asks Explorer to re-read the icons under the folder and runs `ie4uinit.exe -show`. |
 | `cinefold preview "D:\Series"` | Scans a series library, including its season folders. |
 | `cinefold preview "D:\Series" --no-recursive` | Reads only the chosen folder. |
-| `cinefold apply "D:\Series" --match-show "GROUP=TMDB_TV_ID"` | Re-plans every episode of one show group; repeatable and works with `preview`. |
+| `cinefold apply "D:\Series" --match-show "GROUP=SHOW_ID"` | Re-plans every episode of one show group (IMDb or TMDb id); repeatable and works with `preview`. |
 | `cinefold undo` | Undoes the newest run that has not been undone. |
 | `cinefold undo --list` | Lists recorded runs. |
 | `cinefold undo --run 20261206-101500` | Undoes a specific run. |
-| `cinefold config show` | Shows the config path, masked key, template, icon setting, action switches, and language. |
-| `cinefold config set-key` | Stores the TMDb API key. |
+| `cinefold config show` | Shows the config path, provider, masked key, template, icon setting, action switches, and language. |
+| `cinefold config set-provider cinemeta` | Chooses the metadata provider (`cinemeta` needs no key; `tmdb` needs one). |
+| `cinefold config set-key` | Stores the TMDb API key (TMDb provider only). |
 | `cinefold config set-template "{title} ({year})"` | Changes the folder template. |
-| `cinefold config set-language fa-IR` | Uses Persian metadata where TMDb provides it. |
+| `cinefold config set-language fa-IR` | Uses Persian metadata where TMDb provides it (TMDb provider only). |
 | `cinefold config set-strictness balanced` | Sets how confidently a match must score to be checked. |
 | `cinefold preview "D:\Movies" --strictness fast` | Uses another strictness for this run only. |
 
@@ -319,36 +340,36 @@ How a series scan works:
 
 - **Folder-aware names.** `Lost/Season 1/01.mkv`, `Lost/S1/Lost.1x01.mkv`, and `Lost/Series 1/...` all become season 1 episodes of *Lost*. `Specials`, Persian `فصل ۱`, `فصل اول`, and `ویژه` are understood as season folders too.
 - **One show per group.** Episodes are grouped by title plus the year and country hints in the file and folder names. `The.Office.UK.S01E01.mkv` and `The.Office.US.S01E01.mkv` stay in separate groups, and so do `The Office (2001)` and `The Office (2005)`.
-- **Hints resolve the show.** A group whose name says UK, GB, US, or a year is matched to the TMDb show from that country or year. When two TMDb shows are still equally plausible, the rows become `REVIEW` and the candidates (title, year, countries, season count) are listed in the row details.
-- **Group-wide manual match.** Select a show header (or any episode in it) and click **Change match…**: the picker searches TMDb TV shows with poster, first-air year, origin country, and season count, and also accepts a pasted TMDb TV id or link. The chosen show re-plans every episode of that group: folder name, season folders, episode titles, and icons.
+- **Hints resolve the show.** A group whose name says UK, GB, US, or a year is matched to the show from that country or year. When two shows are still equally plausible, the rows become `REVIEW` and the candidates (title, year, countries, season count) are listed in the row details.
+- **Group-wide manual match.** Select a show header (or any episode in it) and click **Change match…**: the picker searches shows with poster, first-air year, origin country, and season count, and also accepts a pasted show id or link (`tt0386676` or an IMDb/TMDb link). The chosen show re-plans every episode of that group: folder name, season folders, episode titles, and icons.
 - **Predictable output.** The show folder uses `{title} ({year})`, season folders use `Season 01`, and episodes are renamed to `Show - S01E01 - Episode title.mkv`. Existing show and season folders keep their names, so a well-organized library produces no moves.
 - **Already organized libraries.** When nothing needs to move, CineFold still offers icon-only rows for the show folder and each season folder that has no icon yet (a season without its own poster falls back to the show poster). Folders that already contain `desktop.ini` or an `.ico` are skipped with a note and never overwritten.
-- **Folder renames are suggestions.** If a show folder is named differently from the canonical TMDb name, CineFold proposes a rename as a `REVIEW` row. It is never pre-selected, and the moves still target the existing folder, so applying without the rename stays safe.
+- **Folder renames are suggestions.** If a show folder is named differently from the canonical metadata name, CineFold proposes a rename as a `REVIEW` row. It is never pre-selected, and the moves still target the existing folder, so applying without the rename stays safe.
 - **Scan limits.** The scan goes at most 4 levels below the browsed folder and stops after 2000 video files, with a visible warning, so a wrong root cannot run for minutes.
 
-On the command line, `--recursive` and `--no-recursive` override the automatic choice, and `--match-show "GROUP_OR_FILE=TMDB_TV_ID"` applies a hand-picked show to a whole group; both are repeatable.
+On the command line, `--recursive` and `--no-recursive` override the automatic choice, and `--match-show "GROUP_OR_FILE=SHOW_ID"` applies a hand-picked show to a whole group; both are repeatable.
 
 ## How matching and review work
 
-CineFold parses the file name, searches TMDb, scores the candidates, and then decides whether the result is safe to apply.
+CineFold parses the file name, searches the metadata provider, scores the candidates, and then decides whether the result is safe to apply.
 
 | Status | Meaning | What happens |
 | --- | --- | --- |
 | `READY` | A confident match. | Selected by default in the GUI and applied by CLI `apply --yes`. |
 | `REVIEW` | A possible match that needs a human decision. | Unchecked in the GUI. Tick it to approve. CLI needs `--include-review` to apply it. |
 | `SKIP` | No action is possible or needed. | The target already exists, or another file in the batch would create the same folder. Nothing is moved. |
-| `ERROR` | The file cannot be planned. | No usable title, no TMDb match, a TMDb failure, or an empty folder name. Nothing is moved. |
+| `ERROR` | The file cannot be planned. | No usable title, no metadata match, a provider failure, or an empty folder name. Nothing is moved. |
 
 A match becomes `REVIEW` when:
 
 - the parsed file name has low confidence;
-- two TMDb candidates are almost equally plausible;
+- two candidates are almost equally plausible;
 - the best match scores below the acceptance threshold;
-- the template uses `{director}` but TMDb has no director for that movie;
-- a show group's country and year hints cannot separate two TMDb shows (the candidates are listed in the row details);
-- an episode number does not exist in TMDb for that season.
+- the template uses `{director}` but the provider has no director for that movie;
+- a show group's country and year hints cannot separate two shows (the candidates are listed in the row details);
+- an episode number does not exist for that season.
 
-A show folder rename is always `REVIEW`, even when the TMDb match is certain.
+A show folder rename is always `REVIEW`, even when the match is certain.
 
 ### Match confidence and warnings
 
@@ -373,29 +394,29 @@ The same setting is available as `cinefold config set-strictness cautious|balanc
 The planner uses more than the title:
 
 - **Year everywhere.** A year in the file name, in brackets or parentheses, or in the folder around the file is read and dominates a same-title collision.
-- **Runtime when the year is missing.** CineFold reads the file's duration with the optional `pymediainfo`/MediaInfo library (no ffmpeg or ffprobe is bundled) and compares it with TMDb's runtime for the top candidates. It is a soft signal with a tolerance of about 8 minutes or 10%, and it is skipped silently when the duration cannot be read.
-- **Original and alternative titles.** A file named in another language can match TMDb's original or alternative title, not only the localized one.
+- **Runtime when the year is missing.** CineFold reads the file's duration with the optional `pymediainfo`/MediaInfo library (no ffmpeg or ffprobe is bundled) and compares it with the provider's runtime for the top candidates. It is a soft signal with a tolerance of about 8 minutes or 10%, and it is skipped silently when the duration cannot be read.
+- **Original and alternative titles.** A file named in another language can match the provider's original or alternative titles where it has them (TMDb supplies these; Cinemeta search also accepts non-Latin queries).
 - **Country hints.** `UK`, `GB`, `US`, and similar hints from the name or folder help separate same-title shows and movies.
 
 All lookups stay cached and run in background threads, so the GUI never freezes.
 
 ### Alternatives in one click
 
-Rows whose search found several plausible candidates get an **Alternatives (n)** button in the GUI toolbar. It lists the stored top candidates with poster thumbnail, title, year, director or country, runtime, and season count. Picking one re-plans that row; for an episode it re-plans the whole show group, exactly like **Change match…**. Nothing needs a second TMDb search, and the row stays unchecked until you tick it.
+Rows whose search found several plausible candidates get an **Alternatives (n)** button in the GUI toolbar. It lists the stored top candidates with poster thumbnail, title, year, director or country, runtime, and season count. Picking one re-plans that row; for an episode it re-plans the whole show group, exactly like **Change match…**. Nothing needs a second search, and the row stays unchecked until you tick it.
 
 CLI `--include-review` approves every `REVIEW` row in that run. In the GUI, only the rows you tick are approved, which is the safer choice for a mixed folder.
 
-For details, double-click a row in the GUI. It shows the parsed title and year, parse confidence, TMDb title and year, director, match score, target folder, and the reason for the status.
+For details, double-click a row in the GUI. It shows the parsed title and year, parse confidence, the matched title and year, its id, director, match score, target folder, and the reason for the status.
 
 ### Changing a match by hand
 
-Select a row (any `READY`, `REVIEW`, or `ERROR` row) and click **Change match…**. The dialog searches TMDb in the background and shows up to eight results with a poster thumbnail, title, year, and director when TMDb has one. You can retry the search with another title or year, or paste a TMDb movie id or a `themoviedb.org/movie/...` link.
+Select a row (any `READY`, `REVIEW`, or `ERROR` row) and click **Change match…**. The dialog searches the provider in the background and shows up to eight results with a poster thumbnail, title, year, and director when the provider has one. You can retry the search with another title or year, or paste a movie id or link: `tt0067116` / `imdb.com/title/tt0067116` with Cinemeta, or a TMDb id / `themoviedb.org/movie/...` link with TMDb.
 
 Picking a result re-plans that row: the folder name is rendered from your template again and the poster of the chosen movie is used for the folder icon. The row is marked as matched by hand and stays unchecked, so you still decide whether to apply it. A chosen movie that would collide with an existing folder is shown as `SKIP`.
 
 For a series, select a show header or an episode row: the same dialog opens in TV mode with the show's title, year, origin country, and season count on each result. Picking a show re-plans the whole group, and the rows stay unchecked until you tick them.
 
-Manual choices are kept for the current scan only. A new scan starts from the automatic match again. On the command line, the same overrides are available as `--match "FILE=TMDB_ID"` and `--match-show "GROUP_OR_FILE=TMDB_TV_ID"`.
+Manual choices are kept for the current scan only. A new scan starts from the automatic match again. On the command line, the same overrides are available as `--match "FILE=MOVIE_ID"` and `--match-show "GROUP_OR_FILE=SHOW_ID"`.
 
 ## Folder templates
 
@@ -403,33 +424,34 @@ The folder name is built from a template. Set it in **Settings** or with `cinefo
 
 | Field | Value | Required |
 | --- | --- | --- |
-| `{title}` | TMDb title, localized by the TMDb language setting | Yes |
+| `{title}` | Matched title (localized by the TMDb language setting when TMDb is the provider) | Yes |
 | `{original_title}` | Original-language title | No |
 | `{year}` | Release year | No |
 | `{director}` | First credited director | No |
-| `{tmdb_id}` | Numeric TMDb movie id | No |
+| `{imdb_id}` | IMDb id, for example `tt0067116` (Cinemeta always has one) | No |
+| `{tmdb_id}` | Numeric provider id (the TMDb id, or the IMDb number with Cinemeta) | No |
 
-Examples for `Frenzy` (1972, directed by Alfred Hitchcock, TMDb id 573):
+Examples for `Frenzy` (1972, directed by Alfred Hitchcock, IMDb id `tt0067116`):
 
 | Template | Result |
 | --- | --- |
 | `{director}- {title} {year}` (default) | `Alfred Hitchcock- Frenzy 1972` |
 | `{title} ({year})` | `Frenzy (1972)` |
 | `{director} - {title} ({year})` | `Alfred Hitchcock - Frenzy (1972)` |
-| `{title} [{tmdb_id}]` | `Frenzy [573]` |
+| `{title} [{imdb_id}]` | `Frenzy [tt0067116]` |
 | `{original_title} ({year})` | `Frenzy (1972)` |
 
 `{title}` is required. When a field has no value, CineFold removes it along with separators that would dangle, so `{director}- {title} {year}` with no director still produces `Frenzy 1972`.
 
 The rendered name is made safe for Windows: illegal characters become spaces, reserved device names get a `_` prefix, and long names are truncated to 120 characters. Changing the template affects future runs only; it does not rename existing folders.
 
-With `cinefold config set-language fa-IR`, `{title}` uses the Persian title when TMDb has one, while `{original_title}` keeps the original title.
+With the TMDb provider and `cinefold config set-language fa-IR`, `{title}` uses the Persian title when TMDb has one, while `{original_title}` keeps the original title. Cinemeta has no localized titles, so it always returns the primary (usually English) title.
 
 ## Safety and Undo
 
 ### Preview is read-only
 
-`cinefold preview` and the GUI **Scan** button only read the folder and query TMDb. They do not create, move, rename, or delete anything.
+`cinefold preview` and the GUI **Scan** button only read the folder and query the metadata provider. They do not create, move, rename, or delete anything.
 
 ### Apply is explicit
 
@@ -517,7 +539,7 @@ Do not tick that `REVIEW` row. Double-click it to see the parsed title, year, an
 
 The most reliable fix is to make the file name unambiguous: use the exact title and the release year, for example `Frenzy (1972).mkv`, then scan again. A year is especially important for remakes and films with the same name.
 
-To replace the match, select the row and click **Change match…**. Search with a clearer title or year, or paste the correct TMDb movie id or link, and pick the result. The row is re-planned and stays unchecked until you tick it. On the command line, use `cinefold apply "D:\Movies" --yes --match "FILE=TMDB_ID"`.
+To replace the match, select the row and click **Change match…**. Search with a clearer title or year, or paste the correct movie id or link (`tt…` with Cinemeta, a TMDb id with TMDb), and pick the result. The row is re-planned and stays unchecked until you tick it. On the command line, use `cinefold apply "D:\Movies" --yes --match "FILE=MOVIE_ID"`.
 
 Fixing the file name is still worth it: the parsed name is what the next scan starts with, and manual choices are not saved between scans.
 
@@ -549,7 +571,7 @@ Yes, when the **Rename** switch is on (the default): movies become `Title (Year)
 
 ### Does it work offline?
 
-Previously fetched TMDb responses are cached for 30 days. New lookups and poster downloads need an internet connection.
+Previously fetched provider responses are cached for 30 days. New lookups and poster downloads need an internet connection.
 
 ### Does it support TV series or subtitle downloads?
 
@@ -565,7 +587,7 @@ TV series are supported: nested show and season folders, episode names, season p
 - **Manual matches are not saved.** A hand-picked movie or show applies to the current scan only; there is no persistent override list yet.
 - **Subtitles are paired and renamed, never edited.** Contents and encoding are untouched; downloads and translation are not supported.
 - **Weak subtitle matches need review.** A subtitle paired only by title (no year/stem/`SxxEyy` agreement) is marked with a warning; subtitles with no plausible video stay where they are.
-- **TMDb only.** There is no IMDb, TVDB, or local metadata provider.
+- **Two providers.** Cinemeta (IMDb-keyed, no key) and TMDb (needs a key). There is no TVDB or local/NFO metadata provider.
 - **No offline mode for new lookups.** The cache helps repeat scans only.
 - **Folder names are capped at 120 characters.** Windows path limits can still affect other programs.
 - **Unsigned alpha build.** Settings and behavior may change before 1.0.
@@ -576,7 +598,7 @@ TV series are supported: nested show and season folders, episode names, season p
 
 These are planned, not available in 0.3.0-dev:
 
-- **Absolute and anime numbering.** Map absolute episode numbers onto TMDb seasons automatically.
+- **Absolute and anime numbering.** Map absolute episode numbers onto provider seasons automatically.
 - **Saved manual matches.** Keep show and movie overrides between scans.
 - **Subtitle downloads.** Fetch subtitles from subtitle providers (not implemented; pairing and renaming of existing files is available).
 
@@ -606,3 +628,5 @@ Third-party libraries and licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_
 <a href="https://www.themoviedb.org/"><img src="docs/images/tmdb-logo.svg" alt="TMDB" width="140"></a>
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+Metadata and posters come from Cinemeta, the metadata addon shipped with Stremio, and from TMDb when that provider is selected.
