@@ -136,6 +136,16 @@ INFO_LANGUAGES: tuple[str, ...] = (
 )
 
 
+def opens_alternatives_on_click(action: PlannedAction) -> bool:
+    """Return True when a click on this row should open the alternatives picker.
+
+    Only review rows for an actual file move get the picker: icon, rename and
+    info-page rows carry no match candidates, and ready rows are already
+    checked as-is.
+    """
+    return action.status is PlanStatus.REVIEW and action.action_type is ActionType.MOVE
+
+
 def _make_client(settings: Settings) -> Any:
     """Build the provider client; kept separate so it can be swapped in tests."""
     return create_client(settings)
@@ -1051,6 +1061,7 @@ class CineFoldWindow(ctk.CTk):
         self._scrollbar.grid_remove()
         self.tree.configure(yscrollcommand=self._on_tree_scroll)
         self.tree.bind("<Button-1>", self._on_tree_click)
+        self.tree.bind("<ButtonRelease-1>", self._on_tree_click_release)
         self.tree.bind("<space>", self._on_tree_space)
         self.tree.bind("<Double-1>", self._on_tree_double_click)
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
@@ -1084,6 +1095,7 @@ class CineFoldWindow(ctk.CTk):
         self.footer_label = ctk.CTkLabel(
             footer,
             text=(
+                "Click a Review row to pick its match. "
                 "Review rows are never applied unless you tick them. "
                 "Double-click a row for details."
             ),
@@ -1695,8 +1707,99 @@ class CineFoldWindow(ctk.CTk):
         action = self._row_actions.get(item)
         if action is None:
             return None
+        self.tree.selection_set(item)
+        self.tree.focus(item)
         self._toggle_row(action)
         return "break"
+
+    def _on_tree_click_release(self, event: tk.Event) -> str | None:
+        """Open the alternatives picker for a review row on a plain click.
+
+        The click is acted on at release time, not press time: a press that
+        turns into a double-click must not flash the picker open first, and
+        the checkbox column keeps its press-to-toggle behaviour.
+        """
+        if self._busy:
+            return None
+        if self.tree.identify("region", event.x, event.y) != "cell":
+            return None
+        if self.tree.identify_column(event.x) in {"#0", "#1"}:
+            return None
+        item = self.tree.identify_row(event.y)
+        if not item or self._group_headers.get(item) is not None:
+            return None
+        action = self._row_actions.get(item)
+        if action is None or not opens_alternatives_on_click(action):
+            return None
+        self.tree.selection_set(item)
+        self.tree.focus(item)
+        self._open_review_alternatives(action)
+        return "break"
+
+    def _open_review_alternatives(self, action: PlannedAction) -> None:
+        """Open the picker for the clicked review row (or its show group).
+
+        Falls back to the match search when the planner stored no candidates
+        for the row, so a click on a review row always lets the user choose.
+        """
+        group = self._group_for_action(action)
+        candidates, mode = self._candidates_for(action, group)
+        if candidates:
+            label = (
+                f"{group.label} ({group.episode_count} episode(s))"
+                if group is not None
+                else action.source.name
+            )
+            self._open_alternatives_dialog(action, group, candidates, mode, label)
+            return
+        if group is not None:
+            self._open_show_dialog(group)
+        else:
+            self.change_match()
+
+    def _candidates_for(
+        self, action: PlannedAction | None, group: ShowGroup | None
+    ) -> tuple[list[dict], str]:
+        """Return the candidates for *action*/*group* without touching focus."""
+        if group is not None:
+            for item in group.actions:
+                if item.candidates:
+                    return list(item.candidates), "tv"
+            return [], "tv"
+        if action is not None and action.candidates:
+            return list(action.candidates), "movie"
+        return [], "movie"
+
+    def _open_alternatives_dialog(
+        self,
+        action: PlannedAction | None,
+        group: ShowGroup | None,
+        candidates: list[dict],
+        mode: str,
+        label: str,
+    ) -> None:
+        """Show the one-click picker; choosing re-plans the row or the show."""
+
+        def choose(candidate: dict) -> None:
+            movie = self._candidate_movie(candidate)
+            if movie is None:
+                messagebox.showerror(
+                    APP_DISPLAY_NAME, "That alternative is missing its id.", parent=self
+                )
+                return
+            if group is not None:
+                self._manual_show_chosen(group.key, movie)
+            elif action is not None:
+                self._manual_match_chosen(action, movie, candidate.get("director"))
+
+        dialog = AlternativesDialog(
+            self,
+            candidates=candidates,
+            title=label,
+            mode=mode,
+            on_choose=choose,
+        )
+        dialog.after(200, dialog.focus_set)
 
     def _on_tree_space(self, _event: tk.Event) -> str:
         item = self.tree.focus()
@@ -1741,14 +1844,7 @@ class CineFoldWindow(ctk.CTk):
         action = self._focused_action()
         if group is None and action is not None:
             group = self._group_for_action(action)
-        if group is not None:
-            for item in group.actions:
-                if item.candidates:
-                    return list(item.candidates), "tv"
-            return [], "tv"
-        if action is not None and action.candidates:
-            return list(action.candidates), "movie"
-        return [], "movie"
+        return self._candidates_for(action, group)
 
     def _candidate_movie(self, candidate: dict) -> TmdbMovie | None:
         """Build a metadata record from one stored alternatives entry."""
@@ -1795,27 +1891,7 @@ class CineFoldWindow(ctk.CTk):
                 APP_DISPLAY_NAME, "Select a row or a show header first.", parent=self
             )
             return
-
-        def choose(candidate: dict) -> None:
-            movie = self._candidate_movie(candidate)
-            if movie is None:
-                messagebox.showerror(
-                    APP_DISPLAY_NAME, "That alternative is missing its id.", parent=self
-                )
-                return
-            if group is not None:
-                self._manual_show_chosen(group.key, movie)
-            elif action is not None:
-                self._manual_match_chosen(action, movie, candidate.get("director"))
-
-        dialog = AlternativesDialog(
-            self,
-            candidates=candidates,
-            title=label,
-            mode=mode,
-            on_choose=choose,
-        )
-        dialog.after(200, dialog.focus_set)
+        self._open_alternatives_dialog(action, group, candidates, mode, label)
 
     def _can_change_match(self) -> bool:
         if self._focused_group() is not None:
@@ -1943,9 +2019,12 @@ class CineFoldWindow(ctk.CTk):
             return None
         item = self.tree.identify_row(event.y)
         action = self._row_actions.get(item)
-        if action is not None:
+        # Review rows already had their picker opened by the click that
+        # started the double-click; opening details now would stack a
+        # second dialog on top of it.
+        if action is not None and not opens_alternatives_on_click(action):
             self._show_details(action)
-        return None
+        return "break"
 
     def _show_details(self, action: PlannedAction) -> None:
         match = action.match or action.show_match
