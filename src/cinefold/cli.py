@@ -18,6 +18,7 @@ from cinefold.appinfo import APP_DESCRIPTION, APP_NAME, APP_VERSION
 from cinefold.core.errors import CineFoldError, SettingsError, TmdbAuthError
 from cinefold.core.executor import apply_plan
 from cinefold.core.icons import make_icon_setter, refresh_icons
+from cinefold.core.infopage import INFO_FILE_NAME
 from cinefold.core.library import ScanResult, scan_library
 from cinefold.core.matching import (
     apply_manual_match,
@@ -121,10 +122,11 @@ def _print_plan(actions: list[PlannedAction]) -> None:
     moves = sum(1 for action in ready if action.action_type is ActionType.MOVE)
     icons = sum(1 for action in ready if action.action_type is ActionType.SET_ICON)
     renames = sum(1 for action in ready if action.action_type is ActionType.RENAME_FOLDER)
+    infos = sum(1 for action in ready if action.action_type is ActionType.INFO_PAGE)
     print()
     print(
         f"{counts['ready']} ready ({moves} move(s), {icons} icon(s), {renames} folder "
-        f"rename(s)), {counts['review']} need review, "
+        f"rename(s), {infos} info page(s)), {counts['review']} need review, "
         f"{counts['skip']} skipped, {counts['error']} errors, {warnings} with warnings"
     )
 
@@ -241,6 +243,19 @@ def _add_option_flags(parser: argparse.ArgumentParser) -> None:
         help="also move items that already look organized (off by default)",
     )
     parser.add_argument(
+        "--info-page",
+        action="store_true",
+        help=f"write a {INFO_FILE_NAME} info page in each organized folder",
+    )
+    parser.add_argument(
+        "--no-info-page", action="store_true", help="do not write info pages"
+    )
+    parser.add_argument(
+        "--info-language",
+        metavar="CODE",
+        help="language for info pages, for example fa-IR (TMDb only)",
+    )
+    parser.add_argument(
         "--file-template",
         metavar="TEMPLATE",
         help='movie file name template, for example "{title} ({year}) [{quality}]{ext}"',
@@ -271,7 +286,13 @@ def _apply_option_flags(settings: Settings, args: argparse.Namespace) -> Setting
             options = options.with_switch(switch, False)
     if getattr(args, "reorganize_existing", False):
         options = options.with_switch("reorganize_existing", True)
+    if getattr(args, "info_page", False):
+        options = options.with_switch("info_page", True)
+    if getattr(args, "no_info_page", False):
+        options = options.with_switch("info_page", False)
     settings.actions = options
+    if getattr(args, "info_language", None):
+        settings.info_language = str(args.info_language).strip() or settings.info_language
     if getattr(args, "file_template", None):
         settings.file_template = args.file_template
     if getattr(args, "movies_folder", None):
@@ -352,7 +373,10 @@ def cmd_apply(args: argparse.Namespace) -> int:
     for outcome in result.outcomes:
         if outcome.status == "failed":
             print(f"  FAILED {outcome.action.source.name}: {outcome.message}")
-    print(f"Moved {result.moved} file(s), set {result.icons} icon(s), {result.failed} failed.")
+    print(
+        f"Moved {result.moved} file(s), set {result.icons} icon(s), "
+        f"wrote {result.info_pages} info page(s), {result.failed} failed."
+    )
     if result.warnings:
         print(f"{len(result.warnings)} warning(s) were recorded in the run log.")
     print(f"Log: {result.log_path}")

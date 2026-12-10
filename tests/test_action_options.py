@@ -61,6 +61,7 @@ def test_defaults_are_all_on() -> None:
         "subtitles": True,
         "quality_tag": True,
         "separate_library": True,
+        "info_page": False,
         "reorganize_existing": False,
     }
     assert options.preset() is OptionsPreset.EVERYTHING

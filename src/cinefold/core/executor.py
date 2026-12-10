@@ -11,15 +11,20 @@ Safety rules enforced here:
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import shutil
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+import requests
+
 from cinefold.core.icons import IconOutcome
+from cinefold.core.infopage import INFO_FILE_NAME, POSTER_FILE_NAME, render_info_page
 from cinefold.core.models import ActionType, MediaKind, PlannedAction, PlanStatus
 from cinefold.core.paths import fs_path, make_dirs, path_exists
 from cinefold.core.runlog import new_log, new_run_id, runs_dir, write_log
@@ -33,6 +38,7 @@ _ACTION_ORDER = {
     ActionType.RENAME_FOLDER: 0,
     ActionType.MOVE: 1,
     ActionType.SET_ICON: 2,
+    ActionType.INFO_PAGE: 3,
 }
 
 
@@ -62,6 +68,10 @@ class ApplyResult:
     @property
     def icons(self) -> int:
         return sum(1 for outcome in self.outcomes if outcome.status == "iconed")
+
+    @property
+    def info_pages(self) -> int:
+        return sum(1 for outcome in self.outcomes if outcome.status == "infoed")
 
     @property
     def failed(self) -> int:
@@ -107,6 +117,7 @@ def _new_entry(action: PlannedAction, root: Path) -> dict:
         "folder_created": False,
         "sidecars": [],
         "icon_files": [],
+        "info_files": [],
         "icon_diagnostics": None,
         "warnings": [],
         "status": "failed",
@@ -225,6 +236,8 @@ def _apply_one(
         return _apply_icon(action, root=root, icon_setter=icon_setter)
     if action.action_type is ActionType.RENAME_FOLDER:
         return _apply_rename(action, root=root)
+    if action.action_type is ActionType.INFO_PAGE:
+        return _apply_info(action, root=root)
     return _apply_move(
         action,
         root=root,
@@ -279,6 +292,90 @@ def _apply_rename(action: PlannedAction, *, root: Path) -> tuple[dict, ActionOut
         return entry, ActionOutcome(action, "failed", entry["error"])
     entry["status"] = "renamed"
     return entry, ActionOutcome(action, "renamed")
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    """Write *text* without leaving a half-written page behind."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix="cinefold-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def _download_poster(url: str, target: Path, *, timeout: float = 20.0) -> bool:
+    """Download the poster next to the page so it works offline."""
+    if path_exists(target):
+        return True
+    try:
+        response = requests.get(url, timeout=timeout)
+        response.raise_for_status()
+        content = response.content
+    except requests.RequestException:
+        return False
+    if not content:
+        return False
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix="poster-", suffix=".tmp")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        return False
+    return True
+
+
+def _apply_info(action: PlannedAction, *, root: Path) -> tuple[dict, ActionOutcome]:
+    """Write CineFold.html (and the poster) into the action's folder."""
+    entry = _new_entry(action, root)
+    folder = action.folder
+    target = folder / INFO_FILE_NAME
+    info = action.info if isinstance(action.info, dict) else {}
+    if not path_exists(folder):
+        entry["status"] = "skipped"
+        entry["error"] = "The folder does not exist yet; no info page was written."
+        return entry, ActionOutcome(action, "skipped", entry["error"])
+    if path_exists(target):
+        entry["status"] = "skipped"
+        entry["error"] = f"A {INFO_FILE_NAME} already exists; it was left untouched."
+        return entry, ActionOutcome(action, "skipped", entry["error"])
+
+    poster_name: str | None = None
+    poster_url = info.get("poster_url")
+    if isinstance(poster_url, str) and poster_url.strip():
+        poster_path = folder / POSTER_FILE_NAME
+        if _download_poster(poster_url.strip(), poster_path):
+            poster_name = POSTER_FILE_NAME
+            entry["info_files"].append(str(poster_path))
+        else:
+            entry["warnings"].append(
+                "The poster could not be downloaded; the page links to it online."
+            )
+    try:
+        html = render_info_page(
+            info,
+            poster_src=poster_name or (poster_url if isinstance(poster_url, str) else None),
+            language=str(info.get("language") or "en-US"),
+        )
+        _write_text_atomic(target, html)
+    except OSError as exc:
+        entry["error"] = f"Could not write the info page: {_describe_os_error(exc)}"
+        return entry, ActionOutcome(action, "failed", entry["error"])
+    entry["info_files"].append(str(target))
+    entry["status"] = "infoed"
+    return entry, ActionOutcome(action, "infoed")
 
 
 def _rename_inside(entry: dict, src: Path, dst: Path) -> bool:

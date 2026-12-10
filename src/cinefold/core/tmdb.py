@@ -197,6 +197,94 @@ class TmdbClient:
                     return name.strip()
         return None
 
+    def get_info(self, kind: str, item_id: int, language: str | None = None) -> dict[str, Any]:
+        """Return the details the info page needs, in *language* when given."""
+        media_kind = "tv" if str(kind).casefold() in {"show", "series", "tv"} else "movie"
+        lang = (language or self.language or "en-US").strip() or "en-US"
+        payload = self._request(
+            f"/{media_kind}/{int(item_id)}",
+            {"language": lang, "append_to_response": "credits,external_ids"},
+        )
+        title = payload.get("title") or payload.get("name") or ""
+        if not title:
+            return {}
+        if media_kind == "movie":
+            date = payload.get("release_date") or ""
+            runtime = payload.get("runtime")
+        else:
+            date = payload.get("first_air_date") or ""
+            runtimes = payload.get("episode_run_time") or []
+            runtime = runtimes[0] if isinstance(runtimes, list) and runtimes else None
+        year = int(str(date)[:4]) if isinstance(date, str) and str(date)[:4].isdigit() else None
+        rating = payload.get("vote_average")
+        try:
+            rating_value = float(rating) if rating is not None else None
+        except (TypeError, ValueError):
+            rating_value = None
+        credits = payload.get("credits") if isinstance(payload.get("credits"), dict) else {}
+        crew = credits.get("crew") if isinstance(credits.get("crew"), list) else []
+        director = next(
+            (
+                str(member.get("name")).strip()
+                for member in crew
+                if isinstance(member, dict)
+                and member.get("job") == "Director"
+                and member.get("name")
+            ),
+            None,
+        )
+        cast_members = credits.get("cast") if isinstance(credits.get("cast"), list) else []
+        cast = [
+            str(member.get("name")).strip()
+            for member in cast_members[:10]
+            if isinstance(member, dict) and member.get("name")
+        ]
+        genres = [
+            str(genre.get("name")).strip()
+            for genre in payload.get("genres") or []
+            if isinstance(genre, dict) and genre.get("name")
+        ]
+        countries = [str(code).upper() for code in payload.get("origin_country") or [] if code]
+        raw_external = payload.get("external_ids")
+        external = raw_external if isinstance(raw_external, dict) else {}
+        imdb_id = payload.get("imdb_id") or external.get("imdb_id")
+        seasons: list[dict[str, Any]] = []
+        if media_kind == "tv":
+            for season in payload.get("seasons") or []:
+                if not isinstance(season, dict):
+                    continue
+                try:
+                    number = int(season.get("season_number"))
+                except (TypeError, ValueError):
+                    continue
+                if number <= 0:
+                    continue
+                seasons.append(
+                    {
+                        "season": number,
+                        "name": str(season.get("name") or "").strip(),
+                        "episode_count": season.get("episode_count"),
+                        "episodes": [],
+                    }
+                )
+        return {
+            "kind": "show" if media_kind == "tv" else "movie",
+            "title": str(title),
+            "year": year,
+            "runtime": int(runtime) if isinstance(runtime, int | float) and runtime > 0 else None,
+            "genres": genres,
+            "rating": rating_value,
+            "plot": str(payload.get("overview") or "").strip(),
+            "director": director,
+            "cast": cast,
+            "countries": countries,
+            "poster_url": poster_url(payload.get("poster_path"), size="w500"),
+            "imdb_id": str(imdb_id) if imdb_id else None,
+            "source": "TMDb",
+            "language": lang,
+            "seasons": seasons,
+        }
+
     # -- internals ----------------------------------------------------------
 
     @staticmethod

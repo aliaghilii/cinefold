@@ -164,6 +164,26 @@ def _poster(value: Any) -> str | None:
     return url.replace(old, new) if old in url else url
 
 
+def _text_list(value: Any) -> list[str]:
+    """Normalise a Cinemeta string-or-list field into a list of strings."""
+    if isinstance(value, str):
+        items: list[Any] = re.split(r"[,/]", value)
+    elif isinstance(value, list | tuple):
+        items = list(value)
+    else:
+        return []
+    result: list[str] = []
+    for item in items:
+        if isinstance(item, str) and item.strip() and item.strip() not in result:
+            result.append(item.strip())
+    return result
+
+
+def _first_name(value: Any) -> str | None:
+    names = _text_list(value)
+    return names[0] if names else None
+
+
 def _exact_imdb_id(meta: dict[str, Any], fallback: str) -> str:
     for key in ("imdb_id", "id"):
         value = meta.get(key)
@@ -246,6 +266,62 @@ class CinemetaClient:
     def get_alternative_titles(self, movie_id: int) -> tuple[str, ...]:
         """Cinemeta has no alternative-title list; keep the interface uniform."""
         return ()
+
+    def get_info(self, kind: str, item_id: int, language: str | None = None) -> dict[str, Any]:
+        """Return the details the info page needs (Cinemeta text is English only)."""
+        media_kind = "series" if str(kind).casefold() in {"show", "series", "tv"} else "movie"
+        meta = self._meta(media_kind, self._id_for(item_id))
+        if not meta.get("name"):
+            return {}
+        rating = meta.get("imdbRating")
+        try:
+            rating_value = float(rating)
+        except (TypeError, ValueError):
+            rating_value = None
+        seasons: list[dict[str, Any]] = []
+        if media_kind == "series":
+            grouped: dict[int, list[dict[str, Any]]] = {}
+            for video in meta.get("videos") or []:
+                if not isinstance(video, dict):
+                    continue
+                try:
+                    season_number = int(video.get("season"))
+                    episode_number = int(video.get("number"))
+                except (TypeError, ValueError):
+                    continue
+                if season_number <= 0:
+                    continue
+                name = video.get("name")
+                episode_title = str(name).strip() if isinstance(name, str) else ""
+                grouped.setdefault(season_number, []).append(
+                    {"number": episode_number, "title": episode_title}
+                )
+            for season_number in sorted(grouped):
+                episodes = sorted(grouped[season_number], key=lambda item: item["number"])
+                seasons.append(
+                    {
+                        "season": season_number,
+                        "episode_count": len(episodes),
+                        "episodes": episodes,
+                    }
+                )
+        return {
+            "kind": "show" if media_kind == "series" else "movie",
+            "title": str(meta.get("name") or ""),
+            "year": _year(meta.get("year") or meta.get("releaseInfo")),
+            "runtime": _runtime(meta.get("runtime")),
+            "genres": _text_list(meta.get("genre")),
+            "rating": rating_value,
+            "plot": str(meta.get("description") or "").strip(),
+            "director": _first_name(meta.get("director")),
+            "cast": _text_list(meta.get("cast"))[:10],
+            "countries": _text_list(meta.get("country")),
+            "poster_url": _poster(meta.get("poster")),
+            "imdb_id": _exact_imdb_id(meta, self._id_for(item_id)),
+            "source": "Cinemeta",
+            "language": "en-US",
+            "seasons": seasons,
+        }
 
     def search_tv(self, title: str, year: int | None = None) -> list[TmdbShow]:
         """Search Cinemeta for a TV show, optionally by first air year."""

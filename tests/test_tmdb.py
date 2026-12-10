@@ -58,6 +58,39 @@ class FakeSession:
         return item
 
 
+def test_get_info_maps_details_and_requests_the_language(tmp_path: Path) -> None:
+    payload = {
+        "id": 1,
+        "title": "Frenzy",
+        "release_date": "1972-05-25",
+        "runtime": 116,
+        "vote_average": 7.4,
+        "overview": "A wrong man is hunted.",
+        "genres": [{"name": "Thriller"}],
+        "origin_country": ["GB"],
+        "poster_path": "/frenzy.jpg",
+        "imdb_id": "tt0068611",
+        "credits": {
+            "crew": [{"job": "Director", "name": "Alfred Hitchcock"}],
+            "cast": [{"name": "Jon Finch"}],
+        },
+    }
+    session = FakeSession([FakeResponse(200, payload)])
+    client = make_client(session, cache_dir=tmp_path)
+
+    info = client.get_info("movie", 1, "fa-IR")
+
+    assert info["title"] == "Frenzy"
+    assert info["year"] == 1972
+    assert info["runtime"] == 116
+    assert info["genres"] == ["Thriller"]
+    assert info["director"] == "Alfred Hitchcock"
+    assert info["cast"] == ["Jon Finch"]
+    assert info["imdb_id"] == "tt0068611"
+    assert info["language"] == "fa-IR"
+    assert session.calls[0]["params"]["language"] == "fa-IR"
+
+
 def make_client(
     session: FakeSession, *, key: str = "test-key", cache_dir: Path, sleep=None
 ) -> TmdbClient:

@@ -293,7 +293,7 @@ cinefold undo
 
 ### Choosing what CineFold does
 
-**Settings → Actions** holds six independent switches, all on by default:
+**Settings → Actions** holds seven independent switches. Six are on by default; the info page is opt-in:
 
 | Switch | What it controls |
 | --- | --- |
@@ -303,11 +303,12 @@ cinefold undo
 | Move/rename subtitles with their video | Moves and renames matching subtitles. When off, subtitle files are ignored. |
 | Add quality tag to file names | Appends the resolution found in the original name, for example `Lost - S01E01 - Pilot [1080p].mkv`. |
 | Separate Movies and TV Shows | Routes loose movies under `Movies/` and loose episodes under `TV Shows/` (names and root configurable in Settings). |
+| Write an info page (CineFold.html) | Off by default. Writes a self-contained `CineFold.html` and `CineFold.jpg` into each organized movie or show folder: poster, plot, year, runtime, genres, rating, cast and an IMDb link. Turning it on asks for the page language. |
 | Reorganize existing | Also allows moving items that already look organized. Off by default; organized items are otherwise left alone. |
 
 A switched-off action is **not planned**: it does not appear in the preview, so it cannot be applied by accident. The presets are **Everything (recommended)**, **Only icons**, **Only rename**, and **Only move**; changing a single switch shows **Custom**. The preview table and the apply confirmation follow the switches, and the confirmation counts moves, icons, and folder renames separately.
 
-The same switches exist on the command line: `--only icons|rename|move`, `--no-rename`, `--no-icon`, `--no-subtitles`, `--no-quality-tag`, `--no-separate`, and `--reorganize-existing`, plus one-run overrides `--file-template`, `--movies-folder`, `--tv-folder`, and `--separate-root`. They apply to that run only; the GUI switches are saved with the other settings.
+The same switches exist on the command line: `--only icons|rename|move`, `--no-rename`, `--no-icon`, `--no-subtitles`, `--no-quality-tag`, `--no-separate`, `--reorganize-existing`, `--info-page`, `--no-info-page`, and `--info-language fa-IR`, plus one-run overrides `--file-template`, `--movies-folder`, `--tv-folder`, and `--separate-root`. They apply to that run only; the GUI switches are saved with the other settings.
 
 ### The Frenzy example
 
@@ -504,6 +505,12 @@ After writing, CineFold reads the attributes back. If Windows did not keep them 
 **Refresh icons** in the GUI (or `cinefold refresh-icons "D:\Movies"`) asks Explorer to re-read the tree with `SHChangeNotify` and then calls the safe `ie4uinit.exe -show`. It never deletes your icon cache. **Repair icons…** re-writes `desktop.ini` and re-applies the attributes for folders CineFold iconised in earlier runs (read from the run logs); it reuses the existing `folder.ico` and never downloads posters again.
 
 To see the icon files, enable **View → Show → Hidden items** in Explorer. To remove an icon manually, delete `folder.ico` and `desktop.ini` in that folder; the read-only attribute on the folder can stay, Windows does not use it for anything else.
+
+### Info pages
+
+With **Write an info page** on, every organized movie or show folder also gets a `CineFold.html` and a `CineFold.jpg` poster. Double-click the page to open it in the browser: it shows the poster, plot, year, runtime, genres, rating, director, cast, country and an IMDb link, plus the season and episode list for shows. The page is a single self-contained file (inline CSS, no scripts) and the poster is stored next to it, so it works offline.
+
+Turning the switch on asks for the page language. TMDb returns the plot and title in that language; Cinemeta only has English text, so the dialog says so and the choice is saved for when a TMDb key is added. The page is a snapshot: an existing `CineFold.html` is never overwritten, and **Undo** deletes the page and poster that the run created.
 
 ## FAQ
 

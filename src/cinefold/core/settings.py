@@ -100,6 +100,8 @@ class Settings:
     season_folder_template: str = "Season {season}"
     season_folder_format: str = "Season {season}"
     matching_strictness: str = "balanced"
+    #: Language requested for the optional CineFold.html info pages (TMDb only).
+    info_language: str = "en-US"
     # Phase C: file-name templates and the separate Movies/TV roots.
     file_template: str = "{title} ({year}) [{quality}]{ext}"
     episode_file_template: str = "{show} - S{season}E{episode} - {episode_title} [{quality}]{ext}"
@@ -173,6 +175,9 @@ class Settings:
         if isinstance(language, str) and language.strip():
             settings.language = language.strip()
         settings.matching_strictness = normalize_strictness(raw.get("matching_strictness"))
+        info_language = raw.get("info_language")
+        if isinstance(info_language, str) and info_language.strip():
+            settings.info_language = info_language.strip()
         for key in (
             "file_template",
             "episode_file_template",

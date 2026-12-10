@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from cinefold.core.errors import TmdbAuthError, TmdbError
+from cinefold.core.infopage import INFO_FILE_NAME
 from cinefold.core.library import season_number_from_name
 from cinefold.core.models import (
     ActionType,
@@ -1671,6 +1672,111 @@ def plan_folder_renames(actions: list[PlannedAction], settings: Settings) -> lis
     return items
 
 
+def _info_fallback(kind: str, match: Any, action: PlannedAction) -> dict[str, Any]:
+    """Build a usable page payload when the provider cannot return details."""
+    movie = getattr(match, "movie", None)
+    return {
+        "kind": kind,
+        "title": str(getattr(movie, "title", "") or action.folder_name or ""),
+        "year": getattr(movie, "year", None),
+        "runtime": getattr(movie, "runtime", None),
+        "genres": [],
+        "rating": getattr(movie, "vote_average", None),
+        "plot": "",
+        "director": getattr(match, "director", None),
+        "cast": [],
+        "countries": list(getattr(movie, "countries", ()) or ()),
+        "poster_url": getattr(movie, "poster_path", None),
+        "imdb_id": getattr(movie, "imdb_id", None),
+        "source": "metadata provider",
+        "language": "en-US",
+        "seasons": [],
+    }
+
+
+def plan_info_pages(
+    actions: list[PlannedAction], settings: Settings, tmdb: TmdbLookup
+) -> list[PlannedAction]:
+    """Propose one ``CineFold.html`` page per planned movie or show folder."""
+    options = _options(settings)
+    if not options.info_page or not options.move:
+        return []
+    language = str(getattr(settings, "info_language", "en-US") or "en-US")
+    info_getter = getattr(tmdb, "get_info", None)
+    entries: dict[str, dict[str, Any]] = {}
+    for action in actions:
+        if action.action_type is not ActionType.MOVE:
+            continue
+        will_create = action.status in (PlanStatus.READY, PlanStatus.REVIEW)
+        kind = (
+            "show"
+            if (
+                action.media.kind is MediaKind.EPISODE
+                or action.media.parsed.media_kind is MediaKind.EPISODE
+            )
+            else "movie"
+        )
+        if kind == "show":
+            folder = action.show_folder or action.media.show_folder
+            match = action.show_match
+        else:
+            folder = action.folder
+            match = action.match
+        if folder is None or match is None:
+            continue
+        # New folders are created by the move; existing ones can get a page too.
+        if not will_create and not path_exists(Path(folder)):
+            continue
+        key = str(folder).casefold()
+        if key in entries:
+            continue
+        entries[key] = {"folder": folder, "match": match, "kind": kind, "action": action}
+
+    items: list[PlannedAction] = []
+    for entry in entries.values():
+        folder = entry["folder"]
+        match = entry["match"]
+        kind = entry["kind"]
+        info = None
+        if callable(info_getter):
+            try:
+                info = info_getter(kind, match.movie.tmdb_id, language)
+            except Exception:  # noqa: BLE001 - the page falls back to the match itself
+                info = None
+        if not isinstance(info, dict) or not info:
+            info = _info_fallback(kind, match, entry["action"])
+        info.setdefault("language", language)
+        if kind == "show" and not info.get("seasons"):
+            info["seasons"] = []
+        target = Path(folder) / INFO_FILE_NAME
+        exists = path_exists(target)
+        status = (
+            PlanStatus.REVIEW
+            if entry["action"].status is PlanStatus.REVIEW
+            else PlanStatus.READY
+        )
+        items.append(
+            PlannedAction(
+                media=_synthetic_media(Path(folder), Path(folder), None),
+                folder=Path(folder),
+                target=target,
+                folder_name=Path(folder).name,
+                status=PlanStatus.SKIP if exists else status,
+                reason=(
+                    f"The folder already has a {INFO_FILE_NAME}; it was left untouched."
+                    if exists
+                    else f"Write {INFO_FILE_NAME} with the poster, plot and details."
+                ),
+                match=match,
+                action_type=ActionType.INFO_PAGE,
+                show_label=entry["action"].show_label,
+                tier=MatchTier.HIGH,
+                info=info,
+            )
+        )
+    return items
+
+
 def build_plan(
     files: list[MediaFile],
     settings: Settings,
@@ -1767,7 +1873,8 @@ def build_plan(
 
     renames = plan_folder_renames(actions, settings)
     icons = plan_folder_icons(actions, settings)
-    return actions + renames + icons
+    infos = plan_info_pages(actions, settings, tmdb)
+    return actions + renames + icons + infos
 
 
 def plan_folder(

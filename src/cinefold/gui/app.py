@@ -34,6 +34,7 @@ from cinefold.appinfo import (
 from cinefold.core.errors import CineFoldError
 from cinefold.core.executor import ApplyResult
 from cinefold.core.icons import refresh_icons, repair_icons
+from cinefold.core.infopage import INFO_FILE_NAME
 from cinefold.core.library import (
     DEFAULT_MAX_DEPTH,
     DEFAULT_MAX_FILES,
@@ -115,7 +116,24 @@ OPTION_LABELS: dict[str, str] = {
     "subtitles": "Subtitles",
     "quality_tag": "Quality tag",
     "separate_library": "Movies/TV split",
+    "info_page": "Info page",
 }
+
+#: Language choices offered when the info-page switch is turned on.
+INFO_LANGUAGES: tuple[str, ...] = (
+    "en-US",
+    "fa-IR",
+    "ar-SA",
+    "de-DE",
+    "es-ES",
+    "fr-FR",
+    "it-IT",
+    "ja-JP",
+    "pt-BR",
+    "ru-RU",
+    "tr-TR",
+    "zh-CN",
+)
 
 
 def _make_client(settings: Settings) -> Any:
@@ -231,6 +249,15 @@ class SettingsDialog(ctk.CTkToplevel):
             "TMDb language",
             self._language_entry,
             "For example fa-IR for Persian titles. Ignored by Cinemeta.",
+        )
+        self._info_language_entry = theme.entry(metadata, width=140)
+        self._info_language_entry.insert(0, settings.info_language)
+        row = self._add_row(
+            metadata,
+            row,
+            "Info-page language",
+            self._info_language_entry,
+            f"For {INFO_FILE_NAME} pages. TMDb only; Cinemeta pages stay English.",
         )
         self._finish_card(metadata, row)
 
@@ -444,6 +471,7 @@ class SettingsDialog(ctk.CTkToplevel):
             messagebox.showerror(APP_DISPLAY_NAME, str(exc), parent=self)
             return
 
+        info_language = self._info_language_entry.get().strip() or "en-US"
         candidate = replace(
             self._settings,
             provider=normalize_provider(
@@ -451,6 +479,7 @@ class SettingsDialog(ctk.CTkToplevel):
                     self._provider_var.get()
                 )
             ),
+            info_language=info_language,
             tmdb_api_key=self._key_entry.get().strip(),
             folder_template=template,
             file_template=self._file_template_entry.get().strip()
@@ -578,6 +607,88 @@ class AboutDialog(ctk.CTkToplevel):
             self.focus_set()
         except tk.TclError:
             return
+
+
+class InfoLanguageDialog(ctk.CTkToplevel):
+    """Ask which language the generated CineFold.html pages should use."""
+
+    def __init__(self, master: ctk.CTk, language: str, note: str) -> None:
+        super().__init__(master)
+        self.title("Info page language")
+        self.geometry("540x300")
+        self.resizable(False, False)
+        self.transient(master)
+        self.configure(fg_color=theme.BG)
+        self.result: str | None = None
+
+        body = ctk.CTkFrame(self, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=24, pady=20)
+        ctk.CTkLabel(
+            body,
+            text=f"Language for {INFO_FILE_NAME}",
+            font=theme.font(18, "bold"),
+            text_color=theme.TEXT,
+            anchor="w",
+        ).pack(fill="x")
+        ctk.CTkLabel(
+            body,
+            text=note,
+            font=theme.font(12),
+            text_color=theme.MUTED,
+            wraplength=470,
+            justify="left",
+            anchor="w",
+        ).pack(fill="x", pady=(8, 14))
+
+        self.language_var = tk.StringVar(value=language or "en-US")
+        self.combo = ctk.CTkComboBox(
+            body,
+            values=list(INFO_LANGUAGES),
+            variable=self.language_var,
+            height=36,
+            font=theme.font(12),
+            dropdown_font=theme.font(12),
+            fg_color=theme.SURFACE_ALT,
+            border_color=theme.BORDER,
+            button_color=theme.SURFACE_ALT,
+            button_hover_color=theme.SURFACE_HOVER,
+            text_color=theme.TEXT,
+            dropdown_fg_color=theme.SURFACE,
+            dropdown_hover_color=theme.SURFACE_HOVER,
+            dropdown_text_color=theme.TEXT,
+        )
+        self.combo.pack(fill="x")
+        ctk.CTkLabel(
+            body,
+            text="Pick a language or type a code such as fa-IR or de-DE.",
+            font=theme.font(11),
+            text_color=theme.FAINT,
+            anchor="w",
+        ).pack(fill="x", pady=(6, 0))
+
+        footer = ctk.CTkFrame(self, fg_color="transparent")
+        footer.pack(fill="x", padx=24, pady=(0, 18))
+        theme.primary_button(footer, "Use this language", self._save, width=160, height=34).pack(
+            side="right"
+        )
+        theme.secondary_button(footer, "Cancel", self.destroy, width=96, height=34).pack(
+            side="right", padx=(0, 8)
+        )
+
+        self.bind("<Escape>", lambda _event: self.destroy())
+        self.bind("<Return>", lambda _event: self._save())
+        self.after(150, self._focus)
+
+    def _focus(self) -> None:
+        try:
+            self.grab_set()
+            self.combo.focus_set()
+        except tk.TclError:
+            return
+
+    def _save(self) -> None:
+        self.result = self.language_var.get().strip() or "en-US"
+        self.destroy()
 
 
 class CineFoldWindow(ctk.CTk):
@@ -1077,9 +1188,17 @@ class CineFoldWindow(ctk.CTk):
         """Save the ticked switches and rebuild the preview for the new choices."""
         if self._busy:
             return
+        was_info = self.settings.actions.info_page
         actions = self.settings.actions
         for key, var in self._option_vars.items():
             actions = actions.with_switch(key, bool(var.get()))
+        if actions.info_page and not was_info:
+            language = self._ask_info_language()
+            if language is None:
+                self._option_vars["info_page"].set(False)
+                actions = actions.with_switch("info_page", False)
+            else:
+                self.settings.info_language = language
         changed = actions != self.settings.actions
         self.settings.actions = actions
         self._refresh_option_summary()
@@ -1091,6 +1210,20 @@ class CineFoldWindow(ctk.CTk):
             self._start_replan()
         elif not self._any_option_on():
             self._set_status("Every action is switched off. Tick at least one to run a plan.")
+
+    def _ask_info_language(self) -> str | None:
+        """Ask once which language the generated CineFold.html pages use."""
+        note = (
+            "TMDb returns the plot and title in this language."
+            if self.settings.provider == "tmdb"
+            else (
+                "Cinemeta only provides English text. Add a free TMDb key in "
+                "Settings to generate pages in another language."
+            )
+        )
+        dialog = InfoLanguageDialog(self, self.settings.info_language, note)
+        self.wait_window(dialog)
+        return dialog.result
 
     def _refresh_option_summary(self) -> None:
         """Show, in plain words, what the ticked switches will do."""
@@ -1155,9 +1288,12 @@ class CineFoldWindow(ctk.CTk):
 
     def _settings_saved(self, settings: Settings, path: Path) -> None:
         previous_actions = self.settings.actions
+        previous_language = self.settings.info_language
         self.settings = settings
         self._sync_option_vars()
-        if settings.actions != previous_actions and self._scan_files and not self._busy:
+        if settings.actions.info_page and (
+            settings.actions != previous_actions or settings.info_language != previous_language
+        ) and self._scan_files and not self._busy:
             self._start_replan()
             return
         self._set_status(f"Settings saved to {path}. Press Scan to preview.")
@@ -1302,7 +1438,7 @@ class CineFoldWindow(ctk.CTk):
         else:
             counts = summarize(actions)
             self._set_status(
-                f"{len(actions)} video file(s): {counts['ready']} ready, "
+                f"{len(actions)} item(s) in the plan: {counts['ready']} ready, "
                 f"{counts['review']} need review, {counts['skip']} skipped, "
                 f"{counts['error']} error(s). Nothing has been moved yet."
             )
@@ -1898,7 +2034,7 @@ class CineFoldWindow(ctk.CTk):
                 parent=self,
             )
             return
-        moves, icons, renames, subtitles = self._selected_kinds()
+        moves, icons, renames, subtitles, info_pages = self._selected_kinds()
         warned = sum(
             1
             for action in self.actions
@@ -1916,6 +2052,8 @@ class CineFoldWindow(ctk.CTk):
             summary.append(f"set {icons} folder icon(s)")
         if renames:
             summary.append(f"rename {renames} folder(s)")
+        if info_pages:
+            summary.append(f"write {info_pages} info page(s)")
         lines = [f"Apply: {', '.join(summary) or 'nothing'} under:", str(self.root_folder), ""]
         if reviewed:
             lines += [
@@ -1954,9 +2092,9 @@ class CineFoldWindow(ctk.CTk):
         thread.start()
         self.after(80, self._poll_events)
 
-    def _selected_kinds(self) -> tuple[int, int, int, int]:
+    def _selected_kinds(self) -> tuple[int, int, int, int, int]:
         """Count selected rows by action type, plus the subtitles that travel."""
-        moves = icons = renames = subtitles = 0
+        moves = icons = renames = subtitles = info_pages = 0
         for action in self.actions:
             if action_key(action) not in self.selected:
                 continue
@@ -1966,10 +2104,12 @@ class CineFoldWindow(ctk.CTk):
                 icons += 1
             elif action.action_type is ActionType.RENAME_FOLDER:
                 renames += 1
+            elif action.action_type is ActionType.INFO_PAGE:
+                info_pages += 1
             else:
                 moves += 1
                 subtitles += len(action.sidecars)
-        return moves, icons, renames, subtitles
+        return moves, icons, renames, subtitles, info_pages
 
     def _apply_worker(
         self,
@@ -2034,14 +2174,17 @@ class CineFoldWindow(ctk.CTk):
         self._fill_table()
 
         icons = result.icons
+        info_pages = result.info_pages
         warning_count = len(result.warnings)
         self._set_status(
-            f"Moved {moved} file(s), set {icons} icon(s), {failed} failed, "
-            f"{warning_count} warning(s)."
+            f"Moved {moved} file(s), set {icons} icon(s), wrote {info_pages} info page(s), "
+            f"{failed} failed, {warning_count} warning(s)."
         )
         self._refresh_undo_state()
         self._update_controls()
         text = f"Moved {moved} file(s), set {icons} folder icon(s)."
+        if info_pages:
+            text += f"\nWrote {info_pages} info page(s) ({INFO_FILE_NAME})."
         if failed:
             text += f"\n{failed} failed; see the note column for the reason."
         if warning_count:
@@ -2325,7 +2468,7 @@ class CineFoldWindow(ctk.CTk):
             self._stat_labels[key].configure(text=f"{counts.get(key, 0)} {label}")
         if self.actions:
             self._summary.pack(side="left", padx=(0, 14), before=self.select_ready_button)
-            self.table_count_label.configure(text=f"{len(self.actions)} file(s) in this plan")
+            self.table_count_label.configure(text=f"{len(self.actions)} item(s) in this plan")
         else:
             self._summary.pack_forget()
         if busy:
